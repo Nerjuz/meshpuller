@@ -10,7 +10,12 @@ DirectoryIndex index.html index.php
     RewriteRule ^(api/)?public/admin(/.*)?$ /api/admin/ [R=301,L,QSA]
 
     # Nukreipti /api/node/{key} ir /node/{key} į /api/node/index.php failą
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^api/node/(.+)$ /api/node/index.php?subpath=$1 [L,QSA]
+
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^node/(.+)$ /api/node/index.php?subpath=$1 [L,QSA]
 
     # Jei kreipiamasi tiesiai į /api/node arba /node be identifikatoriaus – iškart mesti 404

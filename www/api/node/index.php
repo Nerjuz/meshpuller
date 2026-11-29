@@ -29,7 +29,7 @@ if (!empty($_GET['bot_id']) && empty($_GET['endpoint'])) {
 }
 
 // Ištraukiame subpath arba public_key tiesiai iš REQUEST_URI
-if (empty($_GET['subpath']) && empty($_GET['endpoint'])) {
+if (empty($_GET['endpoint'])) {
     $uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
     if (preg_match('#/(api/)?node/([a-zA-Z0-9_!\-#\.\+]+)/?$#i', $uriPath, $m)) {
         $sub = trim($m[2]);

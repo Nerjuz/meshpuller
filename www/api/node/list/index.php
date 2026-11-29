@@ -1,4 +1,4 @@
 <?php
-http_response_code(200);
+$_GET['subpath'] = 'list';
 $_GET['endpoint'] = 'node_list';
-require_once __DIR__ . '/../../../src/app.php';
+require_once __DIR__ . '/../index.php';

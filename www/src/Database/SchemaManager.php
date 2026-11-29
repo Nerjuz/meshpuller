@@ -644,8 +644,94 @@ SQL;
             $this->pdo->exec($apiLogsSql);
         } catch (\Throwable $e) {}
 
+        $this->ensureRoutingHtaccess();
+
         if ($postMigrationCleanup !== null && is_callable($postMigrationCleanup)) {
             call_user_func($postMigrationCleanup);
         }
+    }
+
+    /**
+     * Automatiškai sukuria arba atnaujina .htaccess failus (nes macOS Finder/FTP dažnai praleidžia paslėptus .htaccess failus),
+     * kad /api/node/{id} ir /api/node/list endpointai visada veiktų LiteSpeed / Apache serveryje.
+     */
+    private function ensureRoutingHtaccess(): void
+    {
+        try {
+            $wwwRoot = dirname(__DIR__, 2);
+            $nodeHtaccessContent = <<<HTACCESS
+DirectoryIndex index.php
+ErrorDocument 404 /api/node/index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteBase /api/node/
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^(.*)$ /api/node/index.php?subpath=\$1 [L,QSA]
+</IfModule>
+HTACCESS;
+
+            $nodeDirs = [
+                $wwwRoot . '/node',
+                $wwwRoot . '/api/node',
+                $wwwRoot . '/public/node',
+            ];
+            foreach ($nodeDirs as $dir) {
+                $targetFile = $dir . '/.htaccess';
+                if (is_dir($dir) && is_writable($dir)) {
+                    $existing = file_exists($targetFile) ? (string)@file_get_contents($targetFile) : '';
+                    if (strpos($existing, 'RewriteBase /api/node/') === false) {
+                        @file_put_contents($targetFile, $nodeHtaccessContent . "\n");
+                    }
+                }
+            }
+
+            $rootHtaccessPath = $wwwRoot . '/.htaccess';
+            if (is_dir($wwwRoot) && is_writable($wwwRoot)) {
+                $existingRoot = file_exists($rootHtaccessPath) ? (string)@file_get_contents($rootHtaccessPath) : '';
+                if ($existingRoot === '' || strpos($existingRoot, 'public/admin') === false) {
+                    $rootContent = <<<HTACCESS
+DirectoryIndex index.html index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Peradresuoti pasenusį /api/api/* į /api/* (301 Permanent Redirect)
+    RewriteRule ^api/api/(.*)$ /api/\$1 [R=301,L,QSA]
+
+    # Visus alternatyvius admin kelius (/public/admin, /api/public/admin) nukreipti į vienintelį /api/admin/
+    RewriteRule ^(api/)?public/admin(/.*)?$ /api/admin/ [R=301,L,QSA]
+
+    # Nukreipti /api/node/{key} ir /node/{key} į /api/node/index.php failą
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^api/node/(.+)$ /api/node/index.php?subpath=\$1 [L,QSA]
+
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^node/(.+)$ /api/node/index.php?subpath=\$1 [L,QSA]
+
+    # Jei kreipiamasi tiesiai į /api/node arba /node be identifikatoriaus – iškart mesti 404
+    RewriteCond %{QUERY_STRING} !(subpath|public_key|node_id|bot_id|endpoint)
+    RewriteRule ^(api/)?node/?$ - [R=404,L]
+
+    RewriteRule ^api/node/?$ /api/node/index.php [L,QSA]
+    RewriteRule ^node/?$ /api/node/index.php [L,QSA]
+
+    # Jei failas ar katalogas egzistuoja fiziškai - atidaryti jį
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # Nukreipti adverts, raw, telemetry, nodes, repyters, repeaters, repeater į src/app.php
+    RewriteRule ^(adverts|raw|telemetry|nodes|repyters|repeaters|repeater|repyter|bots)(\.(php|json))?/?$ src/app.php [L,QSA]
+    RewriteRule ^api/(adverts|raw|telemetry|nodes|repyters|repeaters|repeater|repyter|bots)(\.(php|json))?/?$ src/app.php [L,QSA]
+</IfModule>
+HTACCESS;
+                    @file_put_contents($rootHtaccessPath, $rootContent . "\n");
+                }
+            }
+        } catch (\Throwable $e) {}
     }
 }

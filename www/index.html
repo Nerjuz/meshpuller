@@ -316,9 +316,13 @@
             z-index: 10;
         }
 
-        /* Tamsaus žemėlapio filtras */
+        /* Tamsaus žemėlapio filtras (taikomas visam sluoksniui vienu GPU kompozicijos žingsniu, 100% nemokamai ant OpenStreetMap) */
+        .leaflet-layer:has(.dark-map-tiles),
         .dark-map-tiles {
-            filter: brightness(0.6) invert(1) contrast(2.6) hue-rotate(195deg) saturate(0.3) brightness(0.75);
+            filter: invert(100%) hue-rotate(180deg) brightness(88%) contrast(92%);
+        }
+        .leaflet-layer:has(.dark-map-tiles) .dark-map-tiles {
+            filter: none;
         }
 
         /* Leaflet valdymo elementų stilius pagal MeshMapper */
@@ -522,8 +526,10 @@
             border-radius: var(--radius-sm);
             padding: 7px 10px;
             cursor: pointer;
-            transition: all 0.15s ease;
+            transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
             position: relative;
+            content-visibility: auto;
+            contain-intrinsic-size: 84px;
         }
 
         .node-item-card:hover {
@@ -688,18 +694,17 @@
             display: flex !important;
             justify-content: center !important;
             align-items: flex-end !important;
-            transition: opacity 0.25s ease, filter 0.25s ease;
+            transition: opacity 0.2s ease;
+            contain: layout style;
         }
 
-        /* Kai aktyvuotas (atidarytas) koks nors taškas – visi kiti tampa 50% permatomi */
+        /* Kai aktyvuotas (atidarytas) koks nors taškas – visi kiti tampa 45% permatomi (be sunkaus filter: grayscale) */
         .has-active-marker .mesh-marker-container:not(.popup-open) {
-            opacity: 0.5 !important;
-            filter: grayscale(0.2);
+            opacity: 0.45 !important;
         }
 
         .has-active-marker .mesh-marker-container:not(.popup-open):hover {
-            opacity: 0.85 !important;
-            filter: none;
+            opacity: 0.88 !important;
         }
 
         .custom-mesh-marker {
@@ -711,11 +716,9 @@
         }
 
         .marker-bubble {
-            background: rgba(15, 23, 38, 0.92);
-            backdrop-filter: blur(4px);
-            -webkit-backdrop-filter: blur(4px);
+            background: rgba(15, 23, 38, 0.95);
             border: 1px solid rgba(59, 89, 138, 0.55);
-            box-shadow: 0 3px 12px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.68);
             border-radius: 7px;
             padding: 4px 9px 4px 8px;
             display: flex;
@@ -725,8 +728,9 @@
             gap: 2px;
             font-family: var(--font-sans);
             cursor: pointer;
-            transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+            transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
             white-space: nowrap;
+            contain: layout style paint;
         }
 
         .marker-bubble:hover {
@@ -2728,25 +2732,34 @@
             // Numatytas centras: Lietuva (55.2, 23.9)
             map = L.map('map', {
                 zoomControl: true,
-                attributionControl: false
+                attributionControl: false,
+                preferCanvas: true,
+                fadeAnimation: true,
+                markerZoomAnimation: true
             }).setView([55.2, 23.9], 8);
 
             // Baziniai sluoksniai (100% nemokami, NEREIKIA jokio API rakto)
             const osmStandard = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 maxZoom: 19,
+                updateWhenIdle: true,
+                keepBuffer: 2,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'
             });
 
-            // Tamsus OSM sluoksnis (veikia be jokio rakto)
+            // Tamsus OSM sluoksnis (100% nemokamas OpenStreetMap, veikia be jokio API rakto)
             const osmDark = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 maxZoom: 19,
                 className: 'dark-map-tiles',
+                updateWhenIdle: true,
+                keepBuffer: 2,
                 attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'
             });
 
             // Palydovinis sluoksnis (Esri World Imagery - nemokamas be rakto)
             const esriSat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
                 maxZoom: 19,
+                updateWhenIdle: true,
+                keepBuffer: 2,
                 attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community'
             });
 
@@ -3092,7 +3105,8 @@
             applyActiveFilters(false);
         }
 
-        // Srovės / įtampos rankinės įvesties apdorojimas
+        let _voltCustomDebounceTimer = null;
+        // Srovės / įtampos rankinės įvesties apdorojimas (su debounce)
         function onVoltCustomInputChange(val) {
             const num = parseFloat(val);
             activeMaxVolt = (!isNaN(num) && num > 0) ? num : null;
@@ -3100,16 +3114,23 @@
             const customMap = document.getElementById('mapVoltCustomInput');
             if (customMap && customMap.value !== val) customMap.value = val;
 
-            applyActiveFilters(false);
+            clearTimeout(_voltCustomDebounceTimer);
+            _voltCustomDebounceTimer = setTimeout(() => {
+                applyActiveFilters(false);
+            }, 180);
         }
 
+        let _searchDebounceTimer = null;
         function onSearchInput() {
             const input = document.getElementById('searchInput');
             const clearBtn = document.getElementById('searchClearBtn');
             if (clearBtn) {
                 clearBtn.style.display = (input && input.value.trim().length > 0) ? 'inline-flex' : 'none';
             }
-            applyActiveFilters(false);
+            clearTimeout(_searchDebounceTimer);
+            _searchDebounceTimer = setTimeout(() => {
+                applyActiveFilters(false);
+            }, 150);
         }
 
         function clearSearchInput() {
@@ -3544,6 +3565,30 @@
             return new Date(dateStr);
         }
 
+        const LT_TIME_FMT = new Intl.DateTimeFormat('lt-LT', {
+            timeZone: 'Europe/Vilnius',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false
+        });
+        const LT_TIME_SEC_FMT = new Intl.DateTimeFormat('lt-LT', {
+            timeZone: 'Europe/Vilnius',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        });
+        const LT_DATETIME_FMT = new Intl.DateTimeFormat('lt-LT', {
+            timeZone: 'Europe/Vilnius',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        });
+
         // Tikslus laiko atvaizdavimas Lietuvos laiko juostoje (pvz. "20:59")
         function formatLithuanianTime(dateStr, includeSeconds = false) {
             if (!dateStr) return '';
@@ -3554,13 +3599,7 @@
             const date = parseToLithuanianDate(dateStr);
             if (!date || isNaN(date.getTime())) return dateStr;
 
-            return date.toLocaleTimeString('lt-LT', {
-                timeZone: 'Europe/Vilnius',
-                hour: '2-digit',
-                minute: '2-digit',
-                second: includeSeconds ? '2-digit' : undefined,
-                hour12: false
-            });
+            return includeSeconds ? LT_TIME_SEC_FMT.format(date) : LT_TIME_FMT.format(date);
         }
 
         // Pilnas datos ir laiko atvaizdavimas Lietuvos laiko juostoje (pvz. "2026-10-01 20:59:15")
@@ -3573,16 +3612,7 @@
             const date = parseToLithuanianDate(dateStr);
             if (!date || isNaN(date.getTime())) return dateStr;
 
-            return date.toLocaleString('lt-LT', {
-                timeZone: 'Europe/Vilnius',
-                year: 'numeric',
-                month: '2-digit',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-                hour12: false
-            }).replace(',', '');
+            return LT_DATETIME_FMT.format(date).replace(',', '');
         }
 
         // Santykinis laiko formatavimas (pvz. "prieš 5s", "prieš 2 min.")
@@ -3619,6 +3649,7 @@
 
             const listContainer = document.getElementById('nodeListContainer');
             listContainer.innerHTML = '';
+            const listFragment = document.createDocumentFragment();
 
             let hasCoordinatesCount = 0;
             let totalBattery = 0, battCount = 0;
@@ -3645,6 +3676,10 @@
                 const cleanId = String(nodeId).replace(/^[#!]+/, '').toLowerCase();
                 const lastSeen = node.last_seen_at || '';
                 const telemTime = node.telemetry_updated_at || (node.telemetry ? (node.telemetry.telemetry_updated_at || node.telemetry.last_telemetry_at) : null) || '';
+                const telemDateTimeStr = telemTime ? formatLithuanianDateTime(telemTime) : 'Nėra';
+                const telemRelStr = telemTime ? formatRelativeTime(telemTime) : '';
+                const lastSeenDateTimeStr = formatLithuanianDateTime(lastSeen);
+                const lastSeenRelStr = formatRelativeTime(lastSeen);
                 const botId = String(node.bot_id || 'KLP').replace(/[^a-zA-Z0-9_-]/g, '');
                 const botName = node.bot_name || '';
                 const botTitle = botName ? `Gauta per ESP32 vartus: ${botName} [${botId}]` : `Gauta per ESP32 vartus: ${botId}`;
@@ -3708,7 +3743,7 @@
                         <div class="custom-mesh-marker ${borderClass}" data-node-id="${nodeId}">
                             <div class="marker-bubble ${borderClass}">
                                 ${hasMetrics ? `
-                                    <div class="marker-top-metrics" title="Atnaujinta: ${formatLithuanianDateTime(telemTime) || 'Nėra'}">
+                                    <div class="marker-top-metrics" title="Atnaujinta: ${telemDateTimeStr}">
                                         ${!isPowered ? `<span class="cs-status-dot ${dotClass}"></span>` : ''}
                                         ${battV !== null ? (isPowered ? `
                                             <span class="cs-metric-group" title="Nuolatinis maitinimas (0V)">
@@ -3731,7 +3766,7 @@
                                         ${compactAge ? `<span class="cs-age-val">${compactAge}</span>` : ''}
                                     </div>
                                 ` : (telemTime ? `
-                                    <div class="marker-top-metrics" title="Telemetrija gauta: ${formatLithuanianDateTime(telemTime)}">
+                                    <div class="marker-top-metrics" title="Telemetrija gauta: ${telemDateTimeStr}">
                                         <span class="cs-status-dot ${dotClass}"></span>
                                         <span class="cs-age-val">${compactAge}</span>
                                     </div>
@@ -3752,7 +3787,7 @@
                         popupAnchor: [0, -14]
                     });
 
-                    const popupContent = `
+                    const buildPopupHtml = () => `
                         <div class="popup-card">
                             <div class="popup-header" style="display: flex; justify-content: space-between; align-items: center; padding-right: 22px;">
                                 <div style="display:flex; align-items:center; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
@@ -3769,7 +3804,7 @@
                             <div class="popup-grid">
                                 <div class="popup-stat">
                                     <div class="popup-stat-val" style="color: ${battStyle.class === 'crit' ? '#ef4444' : '#10b981'};">
-                                        ${battV !== null ? parseFloat(battV).toFixed(2) + ' V' : 'N/A'}
+                                        ${battV !== null ? (battStyle.isPowered ? '⚡ Powered' : parseFloat(battV).toFixed(2) + ' V') : 'N/A'}
                                     </div>
                                     <div class="popup-stat-lbl">🔋 Srovė / Įtampa</div>
                                 </div>
@@ -3793,20 +3828,20 @@
                             </div>
 
                             <div class="popup-footer" style="flex-direction: column; gap: 4px; align-items: stretch; margin-top: 6px;">
-                                <div style="font-size: 0.72rem; color: #a78bfa; display:flex; justify-content:space-between;" title="${formatLithuanianDateTime(telemTime)}">
+                                <div style="font-size: 0.72rem; color: #a78bfa; display:flex; justify-content:space-between;" title="${telemDateTimeStr}">
                                     <span>⏱️ Paskutinė telemetrija:</span>
-                                    <strong>${telemTime ? formatRelativeTime(telemTime) + ' (' + formatLithuanianTime(telemTime, false) + ')' : 'Nėra duomenų'}</strong>
+                                    <strong>${telemTime ? telemRelStr + ' (' + formatLithuanianTime(telemTime, false) + ')' : 'Nėra duomenų'}</strong>
                                 </div>
-                                <div style="font-size: 0.72rem; color: var(--text-dim); display:flex; justify-content:space-between;" title="${formatLithuanianDateTime(lastSeen)}">
+                                <div style="font-size: 0.72rem; color: var(--text-dim); display:flex; justify-content:space-between;" title="${lastSeenDateTimeStr}">
                                     <span>👁️ Paskutinis advertas:</span>
-                                    <strong style="color: #ffffff;">${lastSeen ? formatRelativeTime(lastSeen) + ' (' + formatLithuanianTime(lastSeen, false) + ')' : 'Nėra duomenų'}</strong>
+                                    <strong style="color: #ffffff;">${lastSeen ? lastSeenRelStr + ' (' + formatLithuanianTime(lastSeen, false) + ')' : 'Nėra duomenų'}</strong>
                                 </div>
                             </div>
                         </div>
                     `;
 
                     const marker = L.marker([lat, lon], { icon: customIcon })
-                        .bindPopup(popupContent, {
+                        .bindPopup(buildPopupHtml, {
                             offset: [0, -6],
                             closeButton: true,
                             autoPan: true
@@ -3917,11 +3952,11 @@
 
                     <div class="node-metrics-row">
                         <div class="node-indicators">
-                            ${battV !== null ? `<span class="metric-pill battery ${battStyle.class}" title="Baterija (atnaujinta: ${formatLithuanianDateTime(telemTime) || 'Nėra'})">🔋 ${battStyle.text}</span>` : '<span class="metric-pill" style="color:var(--text-dim);" title="Baterijos duomenų nėra">🔋 -</span>'}
-                            ${tempC !== null ? `<span class="metric-pill temp ${tempStyle.class}" title="Temperatūra (atnaujinta: ${formatLithuanianDateTime(telemTime) || 'Nėra'})">🌡️ ${tempStyle.text}</span>` : '<span class="metric-pill" style="color:var(--text-dim);" title="Temperatūros duomenų nėra">🌡️ -</span>'}
+                            ${battV !== null ? `<span class="metric-pill battery ${battStyle.class}" title="Baterija (atnaujinta: ${telemDateTimeStr})">${battStyle.isPowered ? '🔌' : '🔋'} ${battStyle.text}</span>` : '<span class="metric-pill" style="color:var(--text-dim);" title="Baterijos duomenų nėra">🔋 -</span>'}
+                            ${tempC !== null ? `<span class="metric-pill temp ${tempStyle.class}" title="Temperatūra (atnaujinta: ${telemDateTimeStr})">🌡️ ${tempStyle.text}</span>` : '<span class="metric-pill" style="color:var(--text-dim);" title="Temperatūros duomenų nėra">🌡️ -</span>'}
                         </div>
-                        <div class="node-telem-time" title="Telemetrija atnaujinta: ${formatLithuanianDateTime(telemTime) || 'Nėra'}">
-                            ${telemTime ? `<span style="color:#c084fc; font-weight:600;">⏱️ ${formatRelativeTime(telemTime)}</span>` : ''}
+                        <div class="node-telem-time" title="Telemetrija atnaujinta: ${telemDateTimeStr}">
+                            ${telemTime ? `<span style="color:#c084fc; font-weight:600;">⏱️ ${telemRelStr}</span>` : ''}
                         </div>
                     </div>
 
@@ -3929,14 +3964,16 @@
                         <div class="node-loc-status">
                             ${hasValidCoords ? `<span style="color:var(--accent-cyan);">📍 ${parseFloat(lat).toFixed(3)}, ${parseFloat(lon).toFixed(3)}</span>` : '<span style="color:var(--text-dim);">📍 Be koord.</span>'}
                         </div>
-                        <div class="node-seen-time" title="Paskutinis advertas: ${formatLithuanianDateTime(lastSeen)}">
-                            <span>📡 ${formatRelativeTime(lastSeen)}</span>
+                        <div class="node-seen-time" title="Paskutinis advertas: ${lastSeenDateTimeStr}">
+                            <span>📡 ${lastSeenRelStr}</span>
                         </div>
                     </div>
                 `;
 
-                listContainer.appendChild(card);
+                listFragment.appendChild(card);
             });
+
+            listContainer.appendChild(listFragment);
 
             // Atnaujiname mobilias žymas
 
@@ -4126,8 +4163,26 @@
         // Kai admin autentifikacija patvirtinta
         async function onAdminAuthConfirmed() {
             loadAdminBots();
+            // Jei kortelės jau sugeneruotos be ⚙️ mygtuko – lengvai pridedame ⚙️ mygtuką neperpiešdami viso žemėlapio iš naujo
             if (Array.isArray(repeaters) && repeaters.length > 0) {
-                renderNodes(repeaters, false);
+                document.querySelectorAll('.node-item-card').forEach(card => {
+                    const rightGroup = card.querySelector('.node-title-row > div:last-child');
+                    if (rightGroup && !rightGroup.querySelector('.card-admin-btn')) {
+                        const ident = card.getAttribute('data-public-key') || card.getAttribute('data-node-id') || card.getAttribute('data-clean-id');
+                        if (ident) {
+                            const btn = document.createElement('button');
+                            btn.className = 'card-info-btn card-admin-btn';
+                            btn.style.cssText = 'width:22px; height:22px; font-size:0.75rem; margin:0;';
+                            btn.title = 'Valdyti mazgo nustatymus (Admin)';
+                            btn.innerHTML = '⚙️';
+                            btn.onclick = (e) => {
+                                e.stopPropagation();
+                                openAdminNodeEditModal(ident);
+                            };
+                            rightGroup.insertBefore(btn, rightGroup.firstChild);
+                        }
+                    }
+                });
             }
             const sheetAdminBtn = document.getElementById('sheetAdminEditBtn');
             if (sheetAdminBtn) sheetAdminBtn.style.display = 'inline-flex';
