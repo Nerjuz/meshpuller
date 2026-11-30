@@ -2054,6 +2054,25 @@ $isLoggedIn = isAdminLoggedIn();
                             <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
                                 <div style="max-width: 580px;">
                                     <div style="font-size: 0.95rem; font-weight: 600; color: #ffffff;">
+                                        Maršruto (Path) resetinimo ir Login (skip_login) fail slenkstis
+                                    </div>
+                                    <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 4px;">
+                                        Nustato, viršijus kokį nesėkmingų bandymų skaičių (kai <code>telemetry_fail_count &gt; reikšmė</code>) išsaugotas mazgo maršrutas (<code>last_path</code>) yra numetamas į <b>FLOOD</b> (<code>NULL</code>) ir išjungiamas greitasis <code>skip_login</code> (priverstinai siunčiamas naujas <code>login: true</code>).
+                                        <br><span style="color: var(--accent-cyan);">Kol <code>telemetry_fail_count &le; reikšmė</code>: išlieka tiek išsaugotas <code>path</code>, tiek aktyvus <code>skip_login: true</code>.</span>
+                                        <br><span style="color: var(--text-dim);">Pvz.: <b>0</b> = numesti iškart po 1-o fail (<code>&gt; 0</code>); <b>1</b> = numesti po 2-o fail (<code>&gt; 1</code>); <b>3</b> = numesti po 4-o fail (<code>&gt; 3</code>).</span>
+                                    </div>
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 8px;">
+                                    <input type="number" min="0" max="100" step="1" id="settingPathResetFailThreshold" class="form-control" style="width: 100px; font-weight: 700; text-align: center; font-size: 1rem;" placeholder="1" required>
+                                    <span style="font-size: 0.82rem; color: var(--text-muted);">fail</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 16px; margin-bottom: 20px;">
+                            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
+                                <div style="max-width: 580px;">
+                                    <div style="font-size: 0.95rem; font-weight: 600; color: #ffffff;">
                                         Maksimalus nesėkmingų bandymų (fail) limitas
                                     </div>
                                     <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 4px;">
@@ -5283,6 +5302,7 @@ $isLoggedIn = isAdminLoggedIn();
                 const lonMinEl = document.getElementById('settingLtLonMin');
                 const lonMaxEl = document.getElementById('settingLtLonMax');
                 const maxFailsEl = document.getElementById('settingMaxTelemetryFails');
+                const pathResetFailEl = document.getElementById('settingPathResetFailThreshold');
                 const minIntervalEl = document.getElementById('settingMinTelemetryIntervalHours');
                 const minRetryIntervalEl = document.getElementById('settingMinRetryIntervalHours');
                 const chartDaysEl = document.getElementById('settingTelemetryChartDays');
@@ -5295,6 +5315,7 @@ $isLoggedIn = isAdminLoggedIn();
                 if (lonMinEl) lonMinEl.value = currentSettings.lithuania_lon_min ?? 20.9000;
                 if (lonMaxEl) lonMaxEl.value = currentSettings.lithuania_lon_max ?? 26.8500;
                 if (maxFailsEl) maxFailsEl.value = currentSettings.max_telemetry_fails ?? 20;
+                if (pathResetFailEl) pathResetFailEl.value = currentSettings.path_reset_fail_threshold ?? 1;
                 if (minIntervalEl) minIntervalEl.value = Number(((currentSettings.min_telemetry_interval_mins ?? 60) / 60).toFixed(2));
                 if (minRetryIntervalEl) minRetryIntervalEl.value = Number(((currentSettings.min_retry_interval_mins ?? 60) / 60).toFixed(2));
                 if (chartDaysEl) chartDaysEl.value = currentSettings.telemetry_chart_days ?? 7;
@@ -5377,6 +5398,7 @@ $isLoggedIn = isAdminLoggedIn();
                     lithuania_lon_min: parseFloat(document.getElementById('settingLtLonMin').value),
                     lithuania_lon_max: parseFloat(document.getElementById('settingLtLonMax').value),
                     max_telemetry_fails: parseInt(document.getElementById('settingMaxTelemetryFails')?.value || '20', 10),
+                    path_reset_fail_threshold: Math.max(0, parseInt(document.getElementById('settingPathResetFailThreshold')?.value ?? '1', 10)),
                     min_telemetry_interval_mins: Math.max(0, Math.round(parseFloat(document.getElementById('settingMinTelemetryIntervalHours')?.value || '1') * 60)),
                     min_retry_interval_mins: Math.max(1, Math.round(parseFloat(document.getElementById('settingMinRetryIntervalHours')?.value || '1') * 60)),
                     telemetry_chart_days: parseInt(document.getElementById('settingTelemetryChartDays')?.value || '7', 10),

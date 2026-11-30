@@ -226,6 +226,69 @@ class PollingQueueService implements PollingQueueServiceInterface
     }
 
     /**
+     * Nustato, kurį svečio slaptažodį ('' arba 'hello') siųsti ESP32 botui,
+     * ir ar reikia atnaujinti nodes.password stulpelį duomenų bazėje.
+     *
+     * Logika:
+     * 1) Jei administratorius įrašė nestandartinį slaptažodį (ne '' ir ne 'hello'), jis NELIEČIAMAS.
+     * 2) Jei mazgas JAU YRA bent kartą sėkmingai atidavęs telemetriją (telemetry_updated_at IS NOT NULL):
+     *    - Jo dabartinis slaptažodis yra PATVIRTINTAS (100% teisingas).
+     *    - Net jei įvyksta 1..5 ryšio klaidos (fail), slaptažodis NEKEIČIAMAS (kad ryšio trikdžiai nesugadintų gero slaptažodžio).
+     *    - Tik jei mazgas neatsako >= 6 kartus iš eilės (pvz. savininkas perkonfigūravo kartotuvą tarp '' ir 'hello'),
+     *      kas $blockSize bandymų pabandomas alternatyvus standartinis slaptažodis.
+     * 3) Jei mazgas NAUJAS (telemetry_updated_at IS NULL – dar niekada negauta telemetrija):
+     *    - Slaptažodis dar nepatvirtintas, todėl po kiekvieno $blockSize nesėkmingų bandymų bloko
+     *      ($blockSize = max(2, $pathResetThreshold + 1), t.y. išbandžius tą patį slaptažodį tiek su išsaugotu path, tiek numetus į FLOOD)
+     *      duomenų bazėje perjungiama 'hello' <-> ''.
+     *    - Kai su aktyviu kandidatu gaunama pirmoji telemetrija, jis jau būna įrašytas į nodes.password ir tampa patvirtintu!
+     */
+    private function resolveEffectiveGuestPassword(
+        ?string $dbPassword,
+        ?string $telemetryUpdatedAt,
+        int $failCount,
+        int $pathResetThreshold
+    ): string {
+        $current = $dbPassword !== null ? trim($dbPassword) : '';
+
+        // 1. Nestandartinis (rankiniu būdu įvestas) slaptažodis – niekada nekeičiame
+        if ($current !== '' && strtolower($current) !== 'hello') {
+            return $current;
+        }
+
+        $normalizedCurrent = ($current === '') ? '' : 'hello';
+        if ($failCount <= 0) {
+            return $normalizedCurrent;
+        }
+
+        $hasConfirmedTelemetry = ($telemetryUpdatedAt !== null && trim($telemetryUpdatedAt) !== '');
+
+        // Kiek bandymų iš eilės skiriame vienam slaptažodžiui prieš perjungiant į kitą DB:
+        // ($pathResetThreshold + 1) užtikrina, kad tas pats slaptažodis bus išbandytas tiek su išsaugotu path, tiek bent 1 kartą su FLOOD.
+        $blockSize = max(2, $pathResetThreshold + 1);
+
+        // 2. Jei telemetrija jau buvo sėkmingai gauta anksčiau – slaptažodis yra patvirtintas!
+        if ($hasConfirmedTelemetry) {
+            $confirmedSwitchThreshold = max(6, $blockSize * 3);
+            if ($failCount < $confirmedSwitchThreshold) {
+                return $normalizedCurrent;
+            }
+            // Perjungiame į alternatyvą ant $confirmedSwitchThreshold ir kas $blockSize po to
+            if ((($failCount - $confirmedSwitchThreshold) % $blockSize) === 0) {
+                return ($normalizedCurrent === 'hello') ? '' : 'hello';
+            }
+            return $normalizedCurrent;
+        }
+
+        // 3. Naujas mazgas (dar niekada negauta telemetrija):
+        // Perjungiame DB esantį slaptažodį ('hello' <-> '') tiksliai kas $blockSize nesėkmių (pvz. kai failCount = 2, 4, 6...)
+        if (($failCount % $blockSize) === 0) {
+            return ($normalizedCurrent === 'hello') ? '' : 'hello';
+        }
+
+        return $normalizedCurrent;
+    }
+
+    /**
      * Grąžina stebimų kartotuvų sąrašą tiksliai ESP32 /api/repyters formatu.
      */
     public function getMonitoredRepeaters(?string $botId = null): array
@@ -252,6 +315,7 @@ class PollingQueueService implements PollingQueueServiceInterface
                 $failFilterMysql = ($maxFails > 0) ? " AND (COALESCE(`telemetry_fail_count`, 0) < {$maxFails})" : "";
 
                 $sourceRoutingEnabled = (bool)$this->getSetting('enable_source_routing', true);
+                $pathResetThreshold = max(0, (int)$this->getSetting('path_reset_fail_threshold', 1));
                 $minIntervalMins = $botPolicy['telemetry_interval_mins'];
                 $retryIntervalMins = $botPolicy['retry_interval_mins'];
                 $successWaitSec = ($minIntervalMins > 0) ? ($minIntervalMins * 60) : 0;
@@ -314,12 +378,12 @@ class PollingQueueService implements PollingQueueServiceInterface
                 $geoFilterMysql = $geoCondMysql ? " AND {$geoCondMysql}" : "";
 
                 if ($driver === 'pgsql') {
-                    $sql = "SELECT public_key, node_id, node_name, is_repeater, password, \"update\", bot_id, last_path, telemetry_fail_count, latitude, longitude 
+                    $sql = "SELECT public_key, node_id, node_name, is_repeater, password, \"update\", bot_id, last_path, telemetry_fail_count, telemetry_updated_at, latitude, longitude 
                             FROM nodes 
                             WHERE is_repeater = true AND \"update\" = true AND (is_disabled = false OR is_disabled IS NULL) {$failFilterPgsql} {$intervalFilterPgsql} {$botFilterPgsql} {$geoFilterPgsql}
                             ORDER BY last_seen_at DESC";
                 } else {
-                    $sql = "SELECT public_key, node_id, node_name, is_repeater, `password`, `update`, `bot_id`, `last_path`, `telemetry_fail_count`, `latitude`, `longitude` 
+                    $sql = "SELECT public_key, node_id, node_name, is_repeater, `password`, `update`, `bot_id`, `last_path`, `telemetry_fail_count`, `telemetry_updated_at`, `latitude`, `longitude` 
                             FROM `nodes` 
                             WHERE (`is_repeater` = 1 OR `is_repeater` = true) AND (`update` = 1 OR `update` = true) AND (`is_disabled` = 0 OR `is_disabled` = false OR `is_disabled` IS NULL) {$failFilterMysql} {$intervalFilterMysql} {$botFilterMysql} {$geoFilterMysql}
                             ORDER BY last_seen_at DESC";
@@ -340,7 +404,7 @@ class PollingQueueService implements PollingQueueServiceInterface
 
                         $password = $row['password'] !== null
                             ? trim((string)$row['password'])
-                            : null;
+                            : '';
 
                         $rawPath = strtoupper(trim((string)($row['last_path'] ?? '')));
                         $isValidHexPath = ($rawPath !== '' && $rawPath !== 'FLOOD' && $rawPath !== 'DIRECT'
@@ -456,7 +520,7 @@ class PollingQueueService implements PollingQueueServiceInterface
     /**
      * Patikrina, ar kartotuvas jau turi aktyvią sesiją (ACL įrašą) su šiuo konkrečiu botu.
      * Sesija laikoma aktyvia, jei:
-     * 1) Paskutinė užklausa nebuvo nesėkminga ($failCount === 0), IR
+     * 1) Nesėkmingų bandymų skaičius neviršija nustatyto slenksčio ($failCount <= $pathResetThreshold), IR
      * 2) Šis botas jau yra sėkmingai gavęs TELEMETRY arba STATUS atsakymą iš šio kartotuvo per pastarąsias 7 dienas
      *    (naudojamas tiesioginis indeksuotas palyginimas be LOWER()/UPPER() apvalkalų greitai paieškai).
      * Jei sesija aktyvi, botas gali praleisti Login (ANON_REQ) žingsnį ir iškart siųsti GET_TELEMETRY_DATA / GET_STATUS.
@@ -468,7 +532,8 @@ class PollingQueueService implements PollingQueueServiceInterface
         int $failCount,
         ?string $lastFailedAt = null
     ): bool {
-        if ($failCount > 0 || !$this->pdo || $botId === '') {
+        $pathResetThreshold = max(0, (int)$this->getSetting('path_reset_fail_threshold', 1));
+        if ($failCount > $pathResetThreshold || !$this->pdo || $botId === '') {
             return false;
         }
 
@@ -514,11 +579,6 @@ class PollingQueueService implements PollingQueueServiceInterface
                 ':bot_id' => $bId,
             ];
 
-            if ($lastFailedAt !== null && trim($lastFailedAt) !== '') {
-                $sql .= " AND recorded_at > :last_failed";
-                $params[':last_failed'] = trim($lastFailedAt);
-            }
-
             $sql .= " LIMIT 1";
             $stmt = $this->pdo->prepare($sql);
             $stmt->execute($params);
@@ -530,7 +590,7 @@ class PollingQueueService implements PollingQueueServiceInterface
 
     /**
      * Sinchronizuoja ir padidina nesėkmingų bandymų gauti telemetriją skaičių (telemetry_fail_count).
-     * Jei išsaugotas maršrutas (last_path) neatsakė per nustatytą laiką, numeta jį į NULL (fallback į FLOOD).
+     * Jei naujas telemetry_fail_count > path_reset_fail_threshold, numeta išsaugotą maršrutą (last_path) į NULL (fallback į FLOOD).
      */
     public function syncFailedTelemetryAttempts(int $timeoutSeconds = 180): int
     {
@@ -540,6 +600,9 @@ class PollingQueueService implements PollingQueueServiceInterface
 
         $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         $timeout = (int)$timeoutSeconds;
+        $pathResetThreshold = max(0, (int)$this->getSetting('path_reset_fail_threshold', 1));
+        $pwBlockSize = max(2, $pathResetThreshold + 1);
+        $confirmedPwSwitchThreshold = max(6, $pwBlockSize * 3);
 
         try {
             if ($driver === 'pgsql') {
@@ -549,8 +612,18 @@ class PollingQueueService implements PollingQueueServiceInterface
                     last_failed_request_at = requested_date,
                     last_path = CASE 
                         WHEN UPPER(COALESCE(last_path, '')) = 'FLOOD' THEN 'FLOOD' 
-                        WHEN COALESCE(telemetry_fail_count, 0) >= 1 THEN NULL 
+                        WHEN (COALESCE(telemetry_fail_count, 0) + 1) > {$pathResetThreshold} THEN NULL 
                         ELSE last_path 
+                    END,
+                    password = CASE
+                        WHEN COALESCE(TRIM(password), '') NOT IN ('', 'hello', 'HELLO') THEN password
+                        WHEN telemetry_updated_at IS NULL AND ((COALESCE(telemetry_fail_count, 0) + 1) % {$pwBlockSize}) = 0
+                            THEN CASE WHEN COALESCE(TRIM(password), '') = '' THEN 'hello' ELSE '' END
+                        WHEN telemetry_updated_at IS NOT NULL 
+                             AND (COALESCE(telemetry_fail_count, 0) + 1) >= {$confirmedPwSwitchThreshold}
+                             AND (((COALESCE(telemetry_fail_count, 0) + 1) - {$confirmedPwSwitchThreshold}) % {$pwBlockSize}) = 0
+                            THEN CASE WHEN COALESCE(TRIM(password), '') = '' THEN 'hello' ELSE '' END
+                        ELSE password
                     END
                 WHERE requested_date IS NOT NULL
                   AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$timeout} seconds')
@@ -566,8 +639,18 @@ class PollingQueueService implements PollingQueueServiceInterface
                     `last_failed_request_at` = `requested_date`,
                     `last_path` = CASE 
                         WHEN UPPER(COALESCE(`last_path`, '')) = 'FLOOD' THEN 'FLOOD' 
-                        WHEN COALESCE(`telemetry_fail_count`, 0) >= 1 THEN NULL 
+                        WHEN (COALESCE(`telemetry_fail_count`, 0) + 1) > {$pathResetThreshold} THEN NULL 
                         ELSE `last_path` 
+                    END,
+                    `password` = CASE
+                        WHEN COALESCE(TRIM(`password`), '') NOT IN ('', 'hello', 'HELLO') THEN `password`
+                        WHEN `telemetry_updated_at` IS NULL AND ((COALESCE(`telemetry_fail_count`, 0) + 1) % {$pwBlockSize}) = 0
+                            THEN CASE WHEN COALESCE(TRIM(`password`), '') = '' THEN 'hello' ELSE '' END
+                        WHEN `telemetry_updated_at` IS NOT NULL 
+                             AND (COALESCE(`telemetry_fail_count`, 0) + 1) >= {$confirmedPwSwitchThreshold}
+                             AND (((COALESCE(`telemetry_fail_count`, 0) + 1) - {$confirmedPwSwitchThreshold}) % {$pwBlockSize}) = 0
+                            THEN CASE WHEN COALESCE(TRIM(`password`), '') = '' THEN 'hello' ELSE '' END
+                        ELSE `password`
                     END
                 WHERE `requested_date` IS NOT NULL
                   AND `requested_date` <= datetime('now', '-{$timeout} seconds')
@@ -582,8 +665,18 @@ class PollingQueueService implements PollingQueueServiceInterface
                 `last_failed_request_at` = `requested_date`,
                 `last_path` = CASE 
                     WHEN UPPER(COALESCE(`last_path`, '')) = 'FLOOD' THEN 'FLOOD' 
-                    WHEN COALESCE(`telemetry_fail_count`, 0) >= 1 THEN NULL 
+                    WHEN (COALESCE(`telemetry_fail_count`, 0) + 1) > {$pathResetThreshold} THEN NULL 
                     ELSE `last_path` 
+                END,
+                `password` = CASE
+                    WHEN COALESCE(TRIM(`password`), '') NOT IN ('', 'hello', 'HELLO') THEN `password`
+                    WHEN `telemetry_updated_at` IS NULL AND MOD(COALESCE(`telemetry_fail_count`, 0) + 1, {$pwBlockSize}) = 0
+                        THEN CASE WHEN COALESCE(TRIM(`password`), '') = '' THEN 'hello' ELSE '' END
+                    WHEN `telemetry_updated_at` IS NOT NULL 
+                         AND (COALESCE(`telemetry_fail_count`, 0) + 1) >= {$confirmedPwSwitchThreshold}
+                         AND MOD((COALESCE(`telemetry_fail_count`, 0) + 1) - {$confirmedPwSwitchThreshold}, {$pwBlockSize}) = 0
+                        THEN CASE WHEN COALESCE(TRIM(`password`), '') = '' THEN 'hello' ELSE '' END
+                    ELSE `password`
                 END
             WHERE `requested_date` IS NOT NULL
               AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$timeout} SECOND)
@@ -713,6 +806,7 @@ class PollingQueueService implements PollingQueueServiceInterface
         $geoFilterMysql = $geoCondMysql ? " AND {$geoCondMysql}" : "";
 
         $sourceRoutingEnabled = (bool)$this->getSetting('enable_source_routing', true);
+        $pathResetThreshold = max(0, (int)$this->getSetting('path_reset_fail_threshold', 1));
 
         if ($driver === 'pgsql') {
             if (!empty($botId)) {
@@ -720,7 +814,7 @@ class PollingQueueService implements PollingQueueServiceInterface
             }
             $sql = <<<SQL
             WITH next_rep AS (
-                SELECT id, public_key, node_id, node_name, password, requested_date, telemetry_updated_at, last_failed_request_at, bot_id, last_path
+                SELECT id, public_key, node_id, node_name, password, requested_date, telemetry_updated_at, last_failed_request_at, telemetry_fail_count, bot_id, last_path
                 FROM nodes
                 WHERE (is_repeater = true) AND ("update" = true) AND (is_disabled = false OR is_disabled IS NULL) {$failFilterPgsql} {$timingFilterPgsql} {$botFilterPgsql} {$geoFilterPgsql}
                 ORDER BY 
@@ -751,16 +845,25 @@ class PollingQueueService implements PollingQueueServiceInterface
                 last_path = CASE
                     WHEN UPPER(COALESCE(nodes.last_path, '')) = 'FLOOD' THEN 'FLOOD'
                     WHEN UPPER(COALESCE(next_rep.bot_id, '')) != :bot_id_path THEN NULL
-                    WHEN next_rep.requested_date IS NOT NULL 
-                         AND (next_rep.telemetry_updated_at IS NULL OR next_rep.telemetry_updated_at < next_rep.requested_date)
-                         AND (next_rep.last_failed_request_at IS NULL OR next_rep.last_failed_request_at < next_rep.requested_date)
+                    WHEN (
+                        CASE 
+                            WHEN next_rep.requested_date IS NOT NULL 
+                                 AND (next_rep.telemetry_updated_at IS NULL OR next_rep.telemetry_updated_at < next_rep.requested_date)
+                                 AND (next_rep.last_failed_request_at IS NULL OR next_rep.last_failed_request_at < next_rep.requested_date)
+                            THEN COALESCE(nodes.telemetry_fail_count, 0) + 1 
+                            ELSE COALESCE(nodes.telemetry_fail_count, 0) 
+                        END
+                    ) > {$pathResetThreshold}
                     THEN NULL
                     ELSE nodes.last_path
                 END,
                 requested_date = CURRENT_TIMESTAMP
             FROM next_rep
             WHERE nodes.id = next_rep.id
-            RETURNING nodes.public_key, nodes.node_id, nodes.node_name, nodes.password, nodes.requested_date, nodes.telemetry_fail_count, nodes.bot_id, nodes.last_path;
+            RETURNING nodes.id, nodes.public_key, nodes.node_id, nodes.node_name, nodes.password, nodes.requested_date, nodes.telemetry_updated_at, nodes.telemetry_fail_count, nodes.bot_id, nodes.last_path,
+                      (next_rep.requested_date IS NOT NULL 
+                       AND (next_rep.telemetry_updated_at IS NULL OR next_rep.telemetry_updated_at < next_rep.requested_date)
+                       AND (next_rep.last_failed_request_at IS NULL OR next_rep.last_failed_request_at < next_rep.requested_date)) AS just_failed;
 SQL;
             try {
                 $stmt = $this->pdo->prepare($sql);
@@ -771,9 +874,22 @@ SQL;
                     $shortName = !empty($row['node_id']) 
                         ? strtolower(trim($row['node_id'])) 
                         : substr($pubId, 0, 4);
-                    $password = $row['password'] !== null
-                        ? trim((string)$row['password'])
-                        : null;
+                    $rowFails = (int)($row['telemetry_fail_count'] ?? 0);
+                    $dbPass = $row['password'] !== null ? trim((string)$row['password']) : '';
+                    $password = !empty($row['just_failed'])
+                        ? $this->resolveEffectiveGuestPassword(
+                            $dbPass,
+                            $row['telemetry_updated_at'] ?? null,
+                            $rowFails,
+                            $pathResetThreshold
+                        )
+                        : $dbPass;
+                    if ($password !== $dbPass && !empty($row['id'])) {
+                        try {
+                            $pStmt = $this->pdo->prepare("UPDATE nodes SET password = :pw WHERE id = :id");
+                            $pStmt->execute([':pw' => $password, ':id' => $row['id']]);
+                        } catch (\Throwable $e) {}
+                    }
                     $rawPath = strtoupper(trim((string)($row['last_path'] ?? '')));
                     $isValidHexPath = ($rawPath !== '' && $rawPath !== 'FLOOD' && $rawPath !== 'DIRECT'
                         && strlen($rawPath) >= 4 && (strlen($rawPath) % 4 === 0)
@@ -793,7 +909,6 @@ SQL;
                         $isDirect = false;
                     }
 
-                    $rowFails = (int)($row['telemetry_fail_count'] ?? 0);
                     $skipLogin = $this->hasActiveBotSession($pubId, $shortName, $cleanBotId, $rowFails);
 
                     return [
@@ -864,13 +979,29 @@ SQL;
                     }
                 }
 
-                // Jei ankstesnės >= 2 užklausos iš eilės nepavyko arba kartotuvą perima kitas botas (failover) –
+                // Jei nesėkmingų bandymų skaičius viršija nustatytą slenkstį ($failCount > $pathResetThreshold)
+                // arba kartotuvą perima kitas botas (failover) –
                 // numetame maršrutą į NULL (fallback į FLOOD), nebent priverstinai nustatyta 'FLOOD'
                 $rowBotId = strtoupper(trim((string)($row['bot_id'] ?? '')));
                 if (strtoupper(trim((string)$currentPath)) !== 'FLOOD') {
-                    if (($justFailed && $failCount >= 2) || ($rowBotId !== '' && $rowBotId !== $cleanBotId)) {
+                    if ($failCount > $pathResetThreshold || ($rowBotId !== '' && $rowBotId !== $cleanBotId)) {
                         $currentPath = null;
                     }
+                }
+
+                // Automatinis '' <-> 'hello' svečio slaptažodžio parinkimas:
+                // Jei mazgas dar niekada negavo telemetrijos (arba neatsako >= 6 kartus iš eilės)
+                // ir pasiekė rotacijos slenkstį ($blockSize = max(2, $pathResetThreshold + 1)),
+                // perjungiame standartinį slaptažodį ('hello' <-> '') ir įrašome į DB, kad sėkmės atveju jis liktų užfiksuotas!
+                $dbPass = $row['password'] !== null ? trim((string)$row['password']) : '';
+                $effectivePassword = $dbPass;
+                if ($justFailed) {
+                    $effectivePassword = $this->resolveEffectiveGuestPassword(
+                        $dbPass,
+                        $row['telemetry_updated_at'] ?? null,
+                        $failCount,
+                        $pathResetThreshold
+                    );
                 }
 
                 $now = date('Y-m-d H:i:s');
@@ -878,7 +1009,8 @@ SQL;
                               SET `requested_date` = :now, 
                                   `telemetry_fail_count` = :fail_count, 
                                   `last_failed_request_at` = :last_failed,
-                                  `last_path` = :last_path
+                                  `last_path` = :last_path,
+                                  `password` = :password
                               WHERE `id` = :id";
                 $uStmt = $this->pdo->prepare($updateSql);
                 $uStmt->execute([
@@ -886,6 +1018,7 @@ SQL;
                     ':fail_count' => $failCount,
                     ':last_failed'=> $lastFailedAt,
                     ':last_path'  => $currentPath,
+                    ':password'   => $effectivePassword,
                     ':id'         => $row['id']
                 ]);
                 $this->pdo->commit();
@@ -894,9 +1027,7 @@ SQL;
                 $shortName = !empty($row['node_id']) 
                     ? strtolower(trim($row['node_id'])) 
                     : substr($pubId, 0, 4);
-                $password = $row['password'] !== null
-                    ? trim((string)$row['password'])
-                    : null;
+                $password = $effectivePassword;
                 $rawPath = strtoupper(trim((string)($currentPath ?? '')));
                 $isValidHexPath = ($rawPath !== '' && $rawPath !== 'FLOOD' && $rawPath !== 'DIRECT'
                     && strlen($rawPath) >= 4 && (strlen($rawPath) % 4 === 0)
@@ -1041,7 +1172,6 @@ SQL;
                 WHERE (t.node_id = n.node_id OR (n.public_key IS NOT NULL AND t.public_key = n.public_key))
                   AND t.bot_id = COALESCE(NULLIF(n.bot_id, ''), 'KLP')
                   AND t.type IN ('TELEMETRY', 'STATUS')
-                  AND (n.last_failed_request_at IS NULL OR t.recorded_at > n.last_failed_request_at)
                 LIMIT 1
             ) AS has_bot_session
         FROM nodes n
@@ -1088,6 +1218,7 @@ SQL;
         };
 
         $maxFails = (int)$this->getSetting('max_telemetry_fails', 20);
+        $pathResetThreshold = max(0, (int)$this->getSetting('path_reset_fail_threshold', 1));
         $globalMinIntervalMins = (int)$this->getSetting('min_telemetry_interval_mins', 60);
         $globalRetryIntervalMins = (int)$this->getSetting('min_retry_interval_mins', 60);
         $botIntervals = [];
@@ -1190,7 +1321,7 @@ SQL;
             $isEligibleForNext = (!$isBlocked && !$isInProgress && $hasWaitedInterval);
             $queuePos = $isEligibleForNext ? $queueIndex++ : null;
 
-            $skipLogin = ($failCount === 0 && !empty($row['has_bot_session']));
+            $skipLogin = ($failCount <= $pathResetThreshold && !empty($row['has_bot_session']));
 
             $result[] = [
                 'queue_pos'                => $queuePos,

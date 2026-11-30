@@ -1218,7 +1218,10 @@ SQL;
 
         $chosenPath = $existingPath;
         if ($candidatePath !== null) {
-            $hasProvenWorkingPath = ($existingPath !== null && $existingFailCount === 0 && $telemUpdatedTs > 0 && $secSinceTelem < 86400);
+            $pathResetThreshold = ($this->settingsRepo !== null)
+                ? max(0, (int)$this->settingsRepo->getSetting('path_reset_fail_threshold', 1))
+                : 1;
+            $hasProvenWorkingPath = ($existingPath !== null && $existingFailCount <= $pathResetThreshold && $telemUpdatedTs > 0 && $secSinceTelem < 86400);
             if (!$isTelemetryResponse && $hasProvenWorkingPath) {
                 $chosenPath = $existingPath;
             } elseif ($newHops <= $oldHops) {
@@ -1233,7 +1236,7 @@ SQL;
                         $chosenPath = $candidatePath;
                     }
                 } else {
-                    if ($existingFailCount > 0 || $secSinceSeen > 1800) {
+                    if ($existingFailCount > $pathResetThreshold || $secSinceSeen > 1800) {
                         $chosenPath = $candidatePath;
                     }
                 }

@@ -23,6 +23,7 @@ class SettingsRepository implements SettingsRepositoryInterface
         'lithuania_lon_min'                  => 20.90,
         'lithuania_lon_max'                  => 26.85,
         'max_telemetry_fails'                => 20,
+        'path_reset_fail_threshold'          => 1,
         'auto_add_new_repeaters'             => false,
         'min_telemetry_interval_mins'        => 60,
         'min_retry_interval_mins'            => 60,

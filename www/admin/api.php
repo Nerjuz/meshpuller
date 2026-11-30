@@ -209,6 +209,9 @@ if ($action === 'save_settings') {
         if (isset($data['max_telemetry_fails']) && is_numeric($data['max_telemetry_fails'])) {
             $newSettings['max_telemetry_fails'] = max(0, (int)$data['max_telemetry_fails']);
         }
+        if (isset($data['path_reset_fail_threshold']) && is_numeric($data['path_reset_fail_threshold'])) {
+            $newSettings['path_reset_fail_threshold'] = max(0, (int)$data['path_reset_fail_threshold']);
+        }
         if (isset($data['min_telemetry_interval_mins']) && is_numeric($data['min_telemetry_interval_mins'])) {
             $newSettings['min_telemetry_interval_mins'] = max(0, (int)$data['min_telemetry_interval_mins']);
         }
