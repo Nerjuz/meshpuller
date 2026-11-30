@@ -316,13 +316,9 @@
             z-index: 10;
         }
 
-        /* Tamsaus žemėlapio filtras (taikomas visam sluoksniui vienu GPU kompozicijos žingsniu, 100% nemokamai ant OpenStreetMap) */
-        .leaflet-layer:has(.dark-map-tiles),
+        /* Tamsaus žemėlapio filtras (be :has(), kad Chrome po tabo pažadinimo nedarytų DOM selektorių perpaišymo audros) */
         .dark-map-tiles {
             filter: invert(100%) hue-rotate(180deg) brightness(88%) contrast(92%);
-        }
-        .leaflet-layer:has(.dark-map-tiles) .dark-map-tiles {
-            filter: none;
         }
 
         /* Leaflet valdymo elementų stilius pagal MeshMapper */
@@ -526,10 +522,8 @@
             border-radius: var(--radius-sm);
             padding: 7px 10px;
             cursor: pointer;
-            transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+            transition: background-color 0.15s ease, border-color 0.15s ease;
             position: relative;
-            content-visibility: auto;
-            contain-intrinsic-size: 84px;
         }
 
         .node-item-card:hover {
@@ -695,7 +689,6 @@
             justify-content: center !important;
             align-items: flex-end !important;
             transition: opacity 0.2s ease;
-            contain: layout style;
         }
 
         /* Kai aktyvuotas (atidarytas) koks nors taškas – visi kiti tampa 45% permatomi (be sunkaus filter: grayscale) */
@@ -716,9 +709,9 @@
         }
 
         .marker-bubble {
-            background: rgba(15, 23, 38, 0.95);
-            border: 1px solid rgba(59, 89, 138, 0.55);
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.68);
+            background: #0f1726;
+            border: 1px solid rgba(59, 89, 138, 0.6);
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
             border-radius: 7px;
             padding: 4px 9px 4px 8px;
             display: flex;
@@ -728,9 +721,8 @@
             gap: 2px;
             font-family: var(--font-sans);
             cursor: pointer;
-            transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+            transition: border-color 0.15s ease, background-color 0.15s ease;
             white-space: nowrap;
-            contain: layout style paint;
         }
 
         .marker-bubble:hover {
@@ -797,9 +789,7 @@
             display: flex;
             align-items: center;
             gap: 6px;
-            background: rgba(28, 28, 28, 0.92);
-            backdrop-filter: blur(10px);
-            -webkit-backdrop-filter: blur(10px);
+            background: rgba(24, 24, 27, 0.96);
             border: 1px solid var(--border-light);
             border-radius: var(--radius-md);
             padding: 5px 8px;
@@ -2733,8 +2723,7 @@
             map = L.map('map', {
                 zoomControl: true,
                 attributionControl: false,
-                preferCanvas: true,
-                fadeAnimation: true,
+                fadeAnimation: false,
                 markerZoomAnimation: true
             }).setView([55.2, 23.9], 8);
 
@@ -4116,10 +4105,75 @@
             applyActiveFilters(false);
         }
 
-        // Stebime ekrano dydžio pasikeitimus (portrait/landscape/desktop)
+        // Stebime ekrano dydžio pasikeitimus (portrait/landscape/desktop) su debounce
+        let _resizeDebounceTimer = null;
         window.addEventListener('resize', () => {
-            initMobileView();
-            if (map) map.invalidateSize();
+            clearTimeout(_resizeDebounceTimer);
+            _resizeDebounceTimer = setTimeout(() => {
+                initMobileView();
+                if (map) map.invalidateSize({ animate: false, pan: false });
+            }, 120);
+        });
+
+        // Apsauga nuo Windows Chrome tab'o užmigdymo (Tab Discarding / GPU surface eviction / Leaflet _animatingZoom lock):
+        // Grįžus į kortelę po ilgesnio laiko, atstatome Leaflet būseną ir atnaujiname išmestą GPU paviršių.
+        let _lastTabHiddenAt = 0;
+        function recoverMapAfterTabWake() {
+            if (!map) return;
+            try {
+                // Jei tab'as buvo paslėptas vykstant zoom ar pan animacijai, Chrome sustabdė transitionend įvykį,
+                // todėl Leaflet lieka amžinai užsirakinęs su _animatingZoom = true arba _moved = true ir nebereaguoja į pelę!
+                if (map._animatingZoom) {
+                    map._animatingZoom = false;
+                }
+                if (map._panAnim && map._panAnim._inProgress) {
+                    map._panAnim._inProgress = false;
+                }
+                const mapPane = map._mapPane;
+                if (mapPane) {
+                    mapPane.classList.remove('leaflet-zoom-anim', 'leaflet-pan-anim');
+                }
+                if (map.dragging && !map.dragging.enabled()) {
+                    map.dragging.enable();
+                }
+                if (map.scrollWheelZoom && !map.scrollWheelZoom.enabled()) {
+                    map.scrollWheelZoom.enable();
+                }
+                map.invalidateSize({ animate: false, pan: false });
+            } catch (e) {
+                console.warn('Map wake recovery error:', e);
+            }
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                _lastTabHiddenAt = Date.now();
+                // Sustabdome bet kokią vykstančią Leaflet kameros animaciją prieš Chrome užmigdant tab'ą
+                if (map && typeof map.stop === 'function') {
+                    try { map.stop(); } catch (e) {}
+                }
+            } else {
+                requestAnimationFrame(() => {
+                    recoverMapAfterTabWake();
+                });
+                // Jei kortelė buvo fone ilgiau nei 5 minutes – tyliai atnaujiname telemetrijos duomenis
+                if (_lastTabHiddenAt > 0 && (Date.now() - _lastTabHiddenAt) > 5 * 60 * 1000) {
+                    _lastTabHiddenAt = Date.now();
+                    fetchNodesData(false);
+                }
+            }
+        });
+
+        window.addEventListener('focus', () => {
+            requestAnimationFrame(() => {
+                recoverMapAfterTabWake();
+            });
+        });
+
+        window.addEventListener('pageshow', (e) => {
+            if (e.persisted) {
+                recoverMapAfterTabWake();
+            }
         });
 
         // =========================================================================
