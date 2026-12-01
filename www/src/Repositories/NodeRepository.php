@@ -119,6 +119,7 @@ class NodeRepository implements NodeRepositoryInterface
         $existingNode = $this->findExistingNodeState($pubKey);
 
         // Boto parinkimas pagal artimiausią GPS lokaciją ir maršruto išsaugojimas priskirtam botui
+        // SVARBU: $isAdvert = true užtikrina, kad ADVERT paketas NIEKADA neperrašytų jau uždėto last_path!
         $resolved = $this->resolveOptimalBotAndPath(
             $existingNode,
             $heardBotId,
@@ -128,12 +129,17 @@ class NodeRepository implements NodeRepositoryInterface
             $snr,
             $lat,
             $lon,
-            false
+            false,
+            true
         );
 
         $botId = $resolved['bot_id'];
         $resolvedPath = $resolved['last_path'];
         $resetFails = !empty($resolved['reset_fails']);
+        $existingBotUpper = ($existingNode !== null && !empty($existingNode['bot_id']))
+            ? strtoupper(substr(trim((string)$existingNode['bot_id']), 0, 16))
+            : '';
+        $botChanged = ($existingNode !== null && $existingBotUpper !== $botId);
 
         // Radijo rodiklius (RSSI / SNR) atnaujiname tik tada, kai paketą išgirdo pats priskirtas botas (arba jei mazgas naujas)
         $effectiveRssi = ($heardBotId === $botId || $existingNode === null) ? $rssi : null;
@@ -182,7 +188,11 @@ class NodeRepository implements NodeRepositoryInterface
                 flags_json = COALESCE(EXCLUDED.flags_json, nodes.flags_json),
                 raw_advert_json = EXCLUDED.raw_advert_json,
                 bot_id = CASE WHEN nodes.is_bot_locked THEN nodes.bot_id ELSE COALESCE(EXCLUDED.bot_id, nodes.bot_id) END,
-                last_path = CASE WHEN UPPER(COALESCE(nodes.last_path, '')) = 'FLOOD' THEN 'FLOOD' ELSE :last_path_upd END,
+                last_path = CASE
+                    WHEN UPPER(COALESCE(nodes.last_path, '')) = 'FLOOD' THEN 'FLOOD'
+                    WHEN :bot_changed_flag = 0 AND COALESCE(TRIM(nodes.last_path), '') != '' THEN nodes.last_path
+                    ELSE :last_path_upd
+                END,
                 telemetry_fail_count = CASE WHEN :reset_fails_cnt = 1 THEN 0 ELSE nodes.telemetry_fail_count END,
                 last_failed_request_at = CASE WHEN :reset_fails_at = 1 THEN nodes.requested_date ELSE nodes.last_failed_request_at END,
                 last_seen_at = CURRENT_TIMESTAMP,
@@ -230,7 +240,11 @@ SQL;
                 `flags_json` = COALESCE(VALUES(`flags_json`), `flags_json`),
                 `raw_advert_json` = VALUES(`raw_advert_json`),
                 `bot_id` = CASE WHEN `is_bot_locked` = 1 THEN `bot_id` ELSE COALESCE(VALUES(`bot_id`), `bot_id`) END,
-                `last_path` = IF(UPPER(COALESCE(`last_path`, '')) = 'FLOOD', 'FLOOD', :last_path_upd),
+                `last_path` = CASE
+                    WHEN UPPER(COALESCE(`last_path`, '')) = 'FLOOD' THEN 'FLOOD'
+                    WHEN :bot_changed_flag = 0 AND COALESCE(TRIM(`last_path`), '') != '' THEN `last_path`
+                    ELSE :last_path_upd
+                END,
                 `telemetry_fail_count` = IF(:reset_fails_cnt = 1, 0, `telemetry_fail_count`),
                 `last_failed_request_at` = IF(:reset_fails_at = 1, `requested_date`, `last_failed_request_at`),
                 `last_seen_at` = CURRENT_TIMESTAMP,
@@ -269,6 +283,7 @@ SQL;
         $stmt->bindValue(':bot_id', $botId);
         $stmt->bindValue(':last_path', $resolvedPath);
         $stmt->bindValue(':last_path_upd', $resolvedPath);
+        $stmt->bindValue(':bot_changed_flag', $botChanged ? 1 : 0, PDO::PARAM_INT);
         $stmt->bindValue(':reset_fails_cnt', $resetFails ? 1 : 0, PDO::PARAM_INT);
         $stmt->bindValue(':reset_fails_at', $resetFails ? 1 : 0, PDO::PARAM_INT);
         $stmt->bindValue(':initial_update', ($driver === 'pgsql') 
@@ -1104,7 +1119,8 @@ SQL;
         ?float $snr,
         ?float $lat,
         ?float $lon,
-        bool $isTelemetryResponse = false
+        bool $isTelemetryResponse = false,
+        bool $isAdvert = false
     ): array {
         $heardBotId = strtoupper(substr(trim($heardBotId), 0, 16));
         if ($heardBotId === '') {
@@ -1200,6 +1216,18 @@ SQL;
             return [
                 'bot_id'      => $targetBotId,
                 'last_path'   => 'FLOOD',
+                'reset_fails' => false,
+            ];
+        }
+
+        // SVARBU: ADVERT paketas NIEKADA neturi perrašyti jau uždėto maršruto (last_path),
+        // taip pat neturi įrašinėti maršruto, kai mazgas jau turi nesėkmingų bandymų (fail > 0)
+        // ir jo last_path buvo numestas į NULL tam, kad sekantis bandymas garantuotai eitų per FLOOD.
+        // ADVERT gali užpildyti pradinį last_path TIK naujam/veikiančiam mazgui su fail = 0 ir last_path = NULL.
+        if ($isAdvert && ($existingPath !== null || $existingFailCount > 0)) {
+            return [
+                'bot_id'      => $targetBotId,
+                'last_path'   => $existingPath,
                 'reset_fails' => false,
             ];
         }
