@@ -1491,6 +1491,34 @@ $isLoggedIn = isAdminLoggedIn();
                     </div>
                 </div>
 
+                <!-- RAW paketų valymo juosta (pagal kalendoriaus datą arba senumą) -->
+                <div class="filter-card" style="padding: 12px 16px; margin-top: -6px;">
+                    <div class="filter-group" style="align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <label for="rawClearBeforeDate" style="font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); white-space: nowrap;">
+                            📅 Trinti senesnius nei:
+                        </label>
+                        <input type="date" id="rawClearBeforeDate" class="form-control" style="width: 155px; font-family: var(--font-mono); color-scheme: dark;" title="Pasirinkite datą kalendoriuje – bus ištrinti visi RAW paketai, gauti iki šios datos (00:00)">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="clearRawPackets('before_date')" title="Ištrinti visus RAW paketus, senesnius nei pasirinkta data kalendoriuje">
+                            <span>🧹 Išvalyti iki datos</span>
+                        </button>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="clearRawPackets('older_24h')" title="Ištrinti RAW paketus, senesnius nei 24 val.">
+                            <span>🧹 &gt;24h</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="clearRawPackets('older_7d')" title="Ištrinti RAW paketus, senesnius nei 7 dienos">
+                            <span>🧹 &gt;7 d.</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="clearRawPackets('older_30d')" title="Ištrinti RAW paketus, senesnius nei 30 dienų">
+                            <span>🧹 &gt;30 d.</span>
+                        </button>
+                        <button type="button" class="btn btn-danger btn-sm" onclick="clearRawPackets('all')" title="Išvalyti VISUS RAW paketus (telemetrija ir mazgai nebus ištrinti)">
+                            <span>🗑️ Išvalyti viską</span>
+                        </button>
+                    </div>
+                </div>
+
                 <div class="table-wrapper">
                     <table class="admin-table" id="rawTable">
                         <thead>
@@ -5953,10 +5981,83 @@ $isLoggedIn = isAdminLoggedIn();
             <?php endif; ?>
         });
 
+        function initRawClearDateDefault() {
+            const el = document.getElementById('rawClearBeforeDate');
+            if (!el || el.value) return;
+            const d = new Date();
+            d.setDate(d.getDate() - 7);
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            el.value = `${y}-${m}-${day}`;
+        }
+
+        async function clearRawPackets(mode = 'before_date') {
+            let beforeDate = null;
+            let scopeDesc = 'VISUS RAW paketus';
+
+            if (mode === 'before_date') {
+                beforeDate = (document.getElementById('rawClearBeforeDate')?.value || '').trim();
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(beforeDate)) {
+                    showToast('Pasirinkite datą kalendoriuje!', 'error');
+                    document.getElementById('rawClearBeforeDate')?.focus();
+                    return;
+                }
+                scopeDesc = `RAW paketus, senesnius nei ${beforeDate} (iki ${beforeDate} 00:00)`;
+            } else if (mode === 'older_24h') {
+                scopeDesc = 'RAW paketus, senesnius nei 24 valandos';
+            } else if (mode === 'older_7d') {
+                scopeDesc = 'RAW paketus, senesnius nei 7 dienos';
+            } else if (mode === 'older_30d') {
+                scopeDesc = 'RAW paketus, senesnius nei 30 dienų';
+            }
+
+            try {
+                // 1. Pirmiausia patikriname tikslų trinamų paketų skaičių (dry_run)
+                const countRes = await fetch('api.php?action=clear_raw_packets', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode, before_date: beforeDate, dry_run: true })
+                });
+                const countData = await countRes.json();
+                if (!countData.success) {
+                    throw new Error(countData.error || 'Nepavyko patikrinti paketų skaičiaus');
+                }
+
+                const matchCount = parseInt(countData.count || 0, 10);
+                if (matchCount === 0) {
+                    showToast(`Nerasta jokių RAW paketų pagal sąlygą (${scopeDesc}).`, 'info');
+                    return;
+                }
+
+                const confirmMsg = `Rasta ${matchCount.toLocaleString('lt-LT')} vnt. — ${scopeDesc}.\n\nAr tikrai norite negrįžtamai juos ištrinti?\n\n(Mazgai ir telemetrijos istorija nebus paliesti.)`;
+                if (!confirm(confirmMsg)) return;
+
+                // 2. Vykdome trynimą
+                const res = await fetch('api.php?action=clear_raw_packets', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode, before_date: beforeDate })
+                });
+                const data = await res.json();
+                if (!data.success) {
+                    throw new Error(data.error || 'Nepavyko išvalyti RAW paketų');
+                }
+
+                showToast(data.message || `Išvalyta ${data.deleted || matchCount} RAW paketų!`, 'success');
+                rawPage = 0;
+                await loadRawPackets(0);
+                await loadStats();
+            } catch (err) {
+                alert('Klaida valant RAW paketus: ' + err.message);
+            }
+        }
+
         // Paleidimas užsikrovus / atnaujinus puslapį (Refresh)
         document.addEventListener('DOMContentLoaded', () => {
             <?php if ($isLoggedIn): ?>
                 ['nodes', 'telemetry', 'raw', 'queue', 'apilogs'].forEach(t => updateTableSortHeaders(t));
+                initRawClearDateDefault();
                 applyUrlState(true);
                 updateAllAdminClearBtns();
                 loadBots();

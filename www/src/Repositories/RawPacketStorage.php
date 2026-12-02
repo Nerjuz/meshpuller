@@ -1000,4 +1000,85 @@ SQL;
             return null;
         }
     }
+
+    /**
+     * Suformuoja WHERE sąlygą ir parametrus RAW paketų valymui pagal režimą arba pasirinktą kalendoriaus datą.
+     *
+     * @return array{where: string, params: array<string, mixed>}
+     */
+    private function buildCleanupWhereClause(string $mode = 'all', ?string $beforeDate = null): array
+    {
+        $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $cleanMode = strtolower(trim($mode));
+
+        if ($cleanMode === 'before_date') {
+            $dateStr = trim((string)($beforeDate ?? ''));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateStr)) {
+                throw new \InvalidArgumentException('Neteisingas datos formatas. Naudokite YYYY-MM-DD.');
+            }
+            $cutoff = $dateStr . ' 00:00:00';
+            return [
+                'where'  => 'WHERE created_at < :cutoff',
+                'params' => [':cutoff' => $cutoff],
+            ];
+        }
+
+        if ($cleanMode === 'older_24h') {
+            $cond = ($driver === 'pgsql')
+                ? "WHERE created_at < (CURRENT_TIMESTAMP - INTERVAL '24 hours')"
+                : ($driver === 'sqlite'
+                    ? "WHERE created_at < datetime('now', '-24 hours')"
+                    : "WHERE created_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)");
+            return ['where' => $cond, 'params' => []];
+        }
+
+        if ($cleanMode === 'older_7d') {
+            $cond = ($driver === 'pgsql')
+                ? "WHERE created_at < (CURRENT_TIMESTAMP - INTERVAL '7 days')"
+                : ($driver === 'sqlite'
+                    ? "WHERE created_at < datetime('now', '-7 days')"
+                    : "WHERE created_at < DATE_SUB(NOW(), INTERVAL 7 DAY)");
+            return ['where' => $cond, 'params' => []];
+        }
+
+        if ($cleanMode === 'older_30d') {
+            $cond = ($driver === 'pgsql')
+                ? "WHERE created_at < (CURRENT_TIMESTAMP - INTERVAL '30 days')"
+                : ($driver === 'sqlite'
+                    ? "WHERE created_at < datetime('now', '-30 days')"
+                    : "WHERE created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)");
+            return ['where' => $cond, 'params' => []];
+        }
+
+        if ($cleanMode === 'all') {
+            return ['where' => '', 'params' => []];
+        }
+
+        throw new \InvalidArgumentException("Nežinomas valymo režimas: {$mode}");
+    }
+
+    /**
+     * Suskaičiuoja, kiek RAW paketų būtų ištrinta pagal pasirinktą režimą / datą.
+     */
+    public function countRawPacketsForCleanup(string $mode = 'all', ?string $beforeDate = null): int
+    {
+        $clause = $this->buildCleanupWhereClause($mode, $beforeDate);
+        $sql = "SELECT COUNT(*) FROM {$this->table} {$clause['where']}";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($clause['params']);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Ištrina RAW paketus pagal pasirinktą režimą (all, older_24h, older_7d, older_30d, before_date).
+     * Telemetrijos istorija ir mazgai nėra trinami.
+     */
+    public function clearRawPackets(string $mode = 'all', ?string $beforeDate = null): int
+    {
+        $clause = $this->buildCleanupWhereClause($mode, $beforeDate);
+        $sql = "DELETE FROM {$this->table} {$clause['where']}";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($clause['params']);
+        return $stmt->rowCount();
+    }
 }

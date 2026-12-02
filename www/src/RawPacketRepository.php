@@ -254,6 +254,16 @@ class RawPacketRepository implements
         return $this->rawPacketStorage->getRawPacketDetails($id);
     }
 
+    public function countRawPacketsForCleanup(string $mode = 'all', ?string $beforeDate = null): int
+    {
+        return $this->rawPacketStorage->countRawPacketsForCleanup($mode, $beforeDate);
+    }
+
+    public function clearRawPackets(string $mode = 'all', ?string $beforeDate = null): int
+    {
+        return $this->rawPacketStorage->clearRawPackets($mode, $beforeDate);
+    }
+
     // =========================================================================
     // 📡 NODE REPOSITORY INTERFACE
     // =========================================================================

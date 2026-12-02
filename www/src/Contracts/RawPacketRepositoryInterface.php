@@ -23,4 +23,6 @@ interface RawPacketRepositoryInterface
         ?string $sortDir = 'DESC'
     ): array;
     public function getRawPacketDetails(int $id): ?array;
+    public function countRawPacketsForCleanup(string $mode = 'all', ?string $beforeDate = null): int;
+    public function clearRawPackets(string $mode = 'all', ?string $beforeDate = null): int;
 }

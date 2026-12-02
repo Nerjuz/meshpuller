@@ -740,6 +740,56 @@ if ($action === 'reprocess_packet') {
     exit;
 }
 
+// -----------------------------------------------------------------------------
+// 🧹 IŠVALYTI RAW PAKETUS (pagal pasirinktą kalendoriaus datą, senumą arba visus)
+// -----------------------------------------------------------------------------
+if ($action === 'clear_raw_packets') {
+    if ($method !== 'POST') {
+        http_response_code(405);
+        echo json_encode(['success' => false, 'error' => 'Metodas nepalaikomas']);
+        exit;
+    }
+
+    $rawInput = file_get_contents('php://input');
+    $data = json_decode($rawInput, true) ?: $_POST;
+    $mode = isset($data['mode']) ? trim((string)$data['mode']) : 'before_date';
+    $beforeDate = isset($data['before_date']) ? trim((string)$data['before_date']) : null;
+    $dryRun = !empty($data['dry_run']);
+
+    try {
+        if ($dryRun) {
+            $count = $repository->countRawPacketsForCleanup($mode, $beforeDate);
+            echo json_encode([
+                'success' => true,
+                'dry_run' => true,
+                'count'   => $count,
+                'mode'    => $mode,
+                'before_date' => $beforeDate,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        $deleted = $repository->clearRawPackets($mode, $beforeDate);
+        $msg = ($mode === 'before_date' && $beforeDate)
+            ? "Sėkmingai ištrinta {$deleted} RAW paketų, senesnių nei {$beforeDate}."
+            : "Sėkmingai išvalyta {$deleted} RAW paketų.";
+        echo json_encode([
+            'success'     => true,
+            'deleted'     => $deleted,
+            'mode'        => $mode,
+            'before_date' => $beforeDate,
+            'message'     => $msg,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    } catch (\InvalidArgumentException $e) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
 // Eilės paketo apdorojimas (Batch Worker paleidimas per UI)
 if ($action === 'process_queue_batch') {
     $limit = max(1, min(100, (int)($_POST['limit'] ?? $_GET['limit'] ?? 20)));
