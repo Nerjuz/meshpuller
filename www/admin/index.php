@@ -1301,10 +1301,10 @@ $isLoggedIn = isAdminLoggedIn();
                     </div>
 
                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                        <button type="button" class="btn btn-secondary btn-sm" onclick="resetAllRequestedDates()" title="Išvalyti visų (arba pasirinkto boto) mazgų requested_date datą į NULL (atstatyti eilę į pradžią)">
-                            <span>⚡ Resetinti eilę</span>
+                        <button type="button" id="btnNodesResetQueue" class="btn btn-secondary btn-sm" onclick="resetAllRequestedDates()" title="Išvalyti visų (arba pasirinkto boto) kartotuvų klaidas (fail=0) ir grąžinti į eilės pradžią">
+                            <span>⚡ Resetinti eilę ir fail</span>
                         </button>
-                        <button type="button" class="btn btn-secondary btn-sm" onclick="resetAllFailCounts()" title="Nuresetinti visų (arba pasirinkto boto) mazgų nesėkmingų bandymų (fail) skaičių į 0">
+                        <button type="button" id="btnNodesResetFails" class="btn btn-secondary btn-sm" onclick="resetAllFailCounts()" title="Nuresetinti visų (arba pasirinkto boto) mazgų nesėkmingų bandymų (fail) skaičių į 0">
                             <span>🧹 Resetinti fail (0)</span>
                         </button>
                         <span id="nodesCountBadge" class="badge badge-gray">0 mazgų</span>
@@ -1688,10 +1688,10 @@ $isLoggedIn = isAdminLoggedIn();
                             <a id="btnQueueRepeaterLink" href="../api/repeater?bot_id=KLP" target="_blank" class="btn btn-secondary btn-sm" style="text-decoration: none;" title="Pasižiūrėti sekantį kartotuvą JSON formatu">
                                 <span>🎯 /api/repeater</span>
                             </a>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="resetAllRequestedDates()" title="Išvalyti visų mazgų requested_date datą į NULL">
+                            <button type="button" id="btnQueueResetAll" class="btn btn-secondary btn-sm" onclick="resetAllRequestedDates()" title="Išvalyti visų (arba pasirinkto boto) kartotuvų klaidas (fail=0) ir grąžinti į eilės pradžią">
                                 <span>⚡ Nuresetinti visų eilę</span>
                             </button>
-                            <button type="button" class="btn btn-secondary btn-sm" onclick="resetAllFailCounts()" title="Nuresetinti visų mazgų nesėkmingų bandymų (fail) skaičių į 0">
+                            <button type="button" id="btnQueueResetFails" class="btn btn-secondary btn-sm" onclick="resetAllFailCounts()" title="Nuresetinti visų (arba pasirinkto boto) mazgų nesėkmingų bandymų (fail) skaičių į 0">
                                 <span>🧹 Nuresetinti visų fail (0)</span>
                             </button>
                             <button type="button" class="btn btn-sm" onclick="loadNodeQueue(true)">
@@ -2432,6 +2432,16 @@ $isLoggedIn = isAdminLoggedIn();
                                 </div>
                             </label>
                         </div>
+
+                        <div id="editBotResetSection" style="display: none; margin: 10px 0 4px 0; padding: 12px; background: rgba(255, 193, 7, 0.06); border: 1px solid rgba(255, 193, 7, 0.28); border-radius: var(--radius-md); align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                            <div>
+                                <div style="font-size: 0.84rem; font-weight: 600; color: #ffffff;">⚡ Šio boto kartotuvų eilė ir klaidos</div>
+                                <div style="font-size: 0.71rem; color: var(--text-dim); margin-top: 2px;">Nuresetina TIK šiam botui priskirtų kartotuvų <code>fail = 0</code> ir grąžina juos į eilės pradžią.</div>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="resetActiveEditBotRepeaters()" style="white-space: nowrap;">
+                                <span>⚡ Resetinti boto R eilę ir fail</span>
+                            </button>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" onclick="closeModal('editBotModal')">Atšaukti</button>
@@ -3099,6 +3109,7 @@ $isLoggedIn = isAdminLoggedIn();
 
         function onNodesFilterChange() {
             nodesPage = 0;
+            updateBotScopedResetButtons();
             updateHistory({ tab: 'nodes', page: 0 }, 'push');
             loadNodes(0);
         }
@@ -3750,6 +3761,7 @@ $isLoggedIn = isAdminLoggedIn();
                             ` : `
                                 <button type="button" class="btn btn-secondary btn-icon" style="color: #2ed573;" onclick="quickToggleBot('${escapeHtml(bot.bot_id)}', true)" title="Įjungti botą (▶️)">▶️</button>
                             `}
+                            <button type="button" class="btn btn-secondary btn-icon" onclick="resetBotRepeaters('${escapeHtml(bot.bot_id)}', '${escapeHtml(bot.name || bot.bot_id)}')" title="Nuresetinti TIK šio boto kartotuvų klaidas (fail=0) ir grąžinti į eilės pradžią (⚡)">⚡</button>
                             <button type="button" class="btn btn-secondary btn-icon" onclick="filterNodesByBot('${escapeHtml(bot.bot_id)}')" title="Rodyti šiam botui priskirtus mazgus (🎯)">🎯</button>
                             <button type="button" class="btn btn-danger btn-icon" onclick="deleteBot('${escapeHtml(bot.bot_id)}', '${escapeHtml(bot.name || bot.bot_id)}')" title="Ištrinti botą (🗑️)">🗑️</button>
                         </div>
@@ -3780,6 +3792,8 @@ $isLoggedIn = isAdminLoggedIn();
             document.getElementById('editBotHourEnd').value = '';
             document.getElementById('editBotDescription').value = '';
             document.getElementById('editBotEnabled').checked = true;
+            const resetSec = document.getElementById('editBotResetSection');
+            if (resetSec) resetSec.style.display = 'none';
 
             openModal('editBotModal');
             updateDocumentTitle();
@@ -3814,6 +3828,8 @@ $isLoggedIn = isAdminLoggedIn();
             document.getElementById('editBotHourEnd').value = (bot.active_hour_end !== null && bot.active_hour_end !== undefined && bot.active_hour_end !== '') ? String(bot.active_hour_end) : '';
             document.getElementById('editBotDescription').value = bot.description || '';
             document.getElementById('editBotEnabled').checked = (bot.enabled == 1 || bot.enabled === true);
+            const resetSec = document.getElementById('editBotResetSection');
+            if (resetSec) resetSec.style.display = 'flex';
 
             openModal('editBotModal');
             updateDocumentTitle();
@@ -4557,6 +4573,7 @@ $isLoggedIn = isAdminLoggedIn();
 
         function onQueueFilterChange() {
             updateAdminClearBtn('queueSearchInput');
+            updateBotScopedResetButtons();
             queuePage = 0;
             renderNodeQueueTable();
             clearTimeout(queueFilterTimeout);
@@ -4983,21 +5000,98 @@ $isLoggedIn = isAdminLoggedIn();
             }
         }
 
+        function updateBotScopedResetButtons() {
+            const nodesBot = (document.getElementById('nodesBotFilter')?.value || '').trim().toUpperCase();
+            const btnNodesQueue = document.getElementById('btnNodesResetQueue');
+            const btnNodesFails = document.getElementById('btnNodesResetFails');
+            if (btnNodesQueue) {
+                btnNodesQueue.innerHTML = nodesBot
+                    ? `<span>⚡ Resetinti [${escapeHtml(nodesBot)}] eilę ir fail</span>`
+                    : `<span>⚡ Resetinti visų eilę ir fail</span>`;
+                btnNodesQueue.style.borderColor = nodesBot ? 'var(--accent-cyan)' : '';
+            }
+            if (btnNodesFails) {
+                btnNodesFails.innerHTML = nodesBot
+                    ? `<span>🧹 Resetinti [${escapeHtml(nodesBot)}] fail (0)</span>`
+                    : `<span>🧹 Resetinti visų fail (0)</span>`;
+                btnNodesFails.style.borderColor = nodesBot ? 'var(--accent-cyan)' : '';
+            }
+
+            const queueBot = (document.getElementById('queueBotFilter')?.value || '').trim().toUpperCase();
+            const btnQueueAll = document.getElementById('btnQueueResetAll');
+            const btnQueueFails = document.getElementById('btnQueueResetFails');
+            if (btnQueueAll) {
+                btnQueueAll.innerHTML = queueBot
+                    ? `<span>⚡ Resetinti [${escapeHtml(queueBot)}] eilę ir fail</span>`
+                    : `<span>⚡ Nuresetinti visų eilę</span>`;
+                btnQueueAll.style.borderColor = queueBot ? 'var(--accent-cyan)' : '';
+            }
+            if (btnQueueFails) {
+                btnQueueFails.innerHTML = queueBot
+                    ? `<span>🧹 Resetinti [${escapeHtml(queueBot)}] fail (0)</span>`
+                    : `<span>🧹 Nuresetinti visų fail (0)</span>`;
+                btnQueueFails.style.borderColor = queueBot ? 'var(--accent-cyan)' : '';
+            }
+        }
+
+        async function resetBotRepeaters(botId, botName = '') {
+            const cleanBot = String(botId || '').trim().toUpperCase();
+            if (!cleanBot) return;
+            const label = botName && botName !== cleanBot ? `${cleanBot} (${botName})` : cleanBot;
+            const msg = `Ar tikrai norite nuresetinti TIK boto "${label}" kartotuvus?\n\nBus atstatyta:\n• Klaidų skaičius (fail) → 0\n• Užklausos data (requested_date) → NULL (iškart grąžinami į eilės pradžią)\n\nKitų botų kartotuvai nebus paliesti.`;
+            if (!confirm(msg)) return;
+
+            try {
+                const res = await fetch('api.php?action=reset_all_requested_dates', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        bot_id: cleanBot,
+                        monitored_only: true
+                    })
+                });
+                const data = await res.json();
+                if (!data.success) {
+                    throw new Error(data.error || 'Nepavyko nuresetinti boto kartotuvų');
+                }
+
+                showToast(data.message || `Boto ${cleanBot} kartotuvai nuresetinti ir grąžinti į eilę!`, 'success');
+                await loadStats();
+                if (currentTab === 'nodes') {
+                    await loadNodes();
+                } else if (currentTab === 'tools' || currentTab === 'queue') {
+                    await loadNodeQueue(false);
+                } else if (currentTab === 'bots') {
+                    await loadBots();
+                }
+            } catch (err) {
+                alert('Klaida nuresetinant boto kartotuvus: ' + err.message);
+            }
+        }
+
+        async function resetActiveEditBotRepeaters() {
+            const botId = document.getElementById('editBotOriginalId')?.value || document.getElementById('editBotId')?.value || '';
+            const botName = document.getElementById('editBotName')?.value || botId;
+            if (!botId) return;
+            await resetBotRepeaters(botId, botName);
+        }
+
         async function resetAllRequestedDates() {
             let botFilter = '';
-            let monitoredFilter = false;
+            let monitoredFilter = true;
 
             if (currentTab === 'nodes') {
                 botFilter = document.getElementById('nodesBotFilter')?.value || '';
-                monitoredFilter = (document.getElementById('nodesUpdateFilter')?.value === '1');
+                const updVal = document.getElementById('nodesUpdateFilter')?.value || '';
+                monitoredFilter = (updVal !== '0');
             } else {
                 botFilter = document.getElementById('queueBotFilter')?.value || '';
-                monitoredFilter = (document.getElementById('queueMonitoredFilter')?.value === '1');
+                monitoredFilter = (document.getElementById('queueMonitoredFilter')?.value !== '0');
             }
 
-            let msg = 'Ar tikrai norite nuresetinti visų mazgų requested_date datą į NULL?\n\nVisi mazgai bus imami nuo pradžių sekantiems telemetrijos atnaujinimams ir jų fail skaičiai bus atstatyti į 0.';
+            let msg = 'Ar tikrai norite nuresetinti VISŲ kartotuvų klaidas (fail = 0) ir eilę (requested_date = NULL)?\n\nVisi kartotuvai bus imami nuo pradžių sekantiems telemetrijos atnaujinimams.';
             if (botFilter) {
-                msg = `Ar tikrai norite nuresetinti boto "${botFilter}" mazgų requested_date datą į NULL?`;
+                msg = `Ar tikrai norite nuresetinti TIK boto "${botFilter}" kartotuvus?\n\nBus atstatyta: fail = 0 ir requested_date = NULL (grąžinami į eilės pradžią). Kitų botų kartotuvai nebus paliesti.`;
             }
 
             if (!confirm(msg)) return;
@@ -5017,11 +5111,9 @@ $isLoggedIn = isAdminLoggedIn();
                 }
 
                 showToast(data.message || 'Eilė sėkmingai nuresetinta!', 'success');
+                await loadStats();
                 if (currentTab === 'nodes') {
                     await loadNodes();
-                    await loadStats();
-                } else if (currentTab === 'queue') {
-                    await loadNodeQueue(false);
                 } else {
                     await loadNodeQueue(false);
                 }

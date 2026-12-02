@@ -878,14 +878,18 @@ if ($action === 'reset_all_requested_dates') {
 
     $rawInput = file_get_contents('php://input');
     $data = json_decode($rawInput, true) ?: $_POST;
-    $botId = isset($data['bot_id']) && trim($data['bot_id']) !== '' ? trim($data['bot_id']) : null;
-    $monitoredOnly = !isset($data['monitored_only']) || ($data['monitored_only'] === true || $data['monitored_only'] === '1');
+    $botId = isset($data['bot_id']) && trim((string)$data['bot_id']) !== '' ? strtoupper(trim((string)$data['bot_id'])) : null;
+    $monitoredOnly = !isset($data['monitored_only']) || ($data['monitored_only'] === true || $data['monitored_only'] === '1' || $data['monitored_only'] === 1);
 
     try {
         $count = $repository->resetAllRequestedDates($botId, $monitoredOnly, true);
+        $msg = $botId
+            ? "Boto '{$botId}' kartotuvai ({$count} vnt.) nuresetinti: klaidų skaičius = 0, eilė atstatyta į pradžią."
+            : "Išvalyta {$count} kartotuvų requested_date data ir nuresetinti fail skaičiai. Eilė atstatyta.";
         echo json_encode([
             'success' => true,
-            'message' => "Išvalyta {$count} mazgų requested_date data ir nuresetinti fail skaičiai. Eilė atstatyta.",
+            'message' => $msg,
+            'bot_id'  => $botId,
             'count'   => $count
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
     } catch (\Throwable $e) {

@@ -299,9 +299,10 @@ class PollingQueueService implements PollingQueueServiceInterface
 
         $cleanBotId = strtoupper(substr(trim((string)$botId), 0, 16));
         $botPolicy = $this->getBotPollingPolicy($cleanBotId);
-        if (!$botPolicy['enabled'] || !$botPolicy['within_active_hours']) {
-            return []; // Botas išjungtas arba šiuo metu ne jo darbo valandos
+        if (!$botPolicy['enabled']) {
+            return []; // Botas išjungtas
         }
+        $outsideActiveHours = !$botPolicy['within_active_hours'];
 
         $repeaters = [];
         $knownKeys = [];
@@ -321,44 +322,50 @@ class PollingQueueService implements PollingQueueServiceInterface
                 $successWaitSec = ($minIntervalMins > 0) ? ($minIntervalMins * 60) : 0;
                 $retryWaitSec = ($retryIntervalMins > 0) ? max(180, $retryIntervalMins * 60) : 180;
 
-                $intervalFilterPgsql = " AND (
-                    requested_date IS NULL
-                    OR (
-                        telemetry_updated_at IS NOT NULL
-                        AND telemetry_updated_at >= (requested_date - INTERVAL '30 seconds')
-                        " . ($successWaitSec > 0 ? "AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$successWaitSec} seconds')" : "") . "
-                    )
-                    OR (
-                        (telemetry_updated_at IS NULL OR telemetry_updated_at < (requested_date - INTERVAL '30 seconds'))
-                        AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$retryWaitSec} seconds')
-                    )
-                )";
-                if ($driver === 'sqlite') {
-                    $intervalFilterMysql = " AND (
-                        `requested_date` IS NULL
-                        OR (
-                            `telemetry_updated_at` IS NOT NULL
-                            AND `telemetry_updated_at` >= datetime(`requested_date`, '-30 seconds')
-                            " . ($successWaitSec > 0 ? "AND `requested_date` <= datetime('now', '-{$successWaitSec} seconds')" : "") . "
-                        )
-                        OR (
-                            (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < datetime(`requested_date`, '-30 seconds'))
-                            AND `requested_date` <= datetime('now', '-{$retryWaitSec} seconds')
-                        )
-                    )";
+                if ($outsideActiveHours) {
+                    // Ne boto darbo valandomis imame TIK tuos kartotuvus, kurių requested_date IS NULL (rankiniu būdu nuresetinti arba nauji)
+                    $intervalFilterPgsql = " AND requested_date IS NULL";
+                    $intervalFilterMysql = " AND `requested_date` IS NULL";
                 } else {
-                    $intervalFilterMysql = " AND (
-                        `requested_date` IS NULL
+                    $intervalFilterPgsql = " AND (
+                        requested_date IS NULL
                         OR (
-                            `telemetry_updated_at` IS NOT NULL
-                            AND `telemetry_updated_at` >= DATE_SUB(`requested_date`, INTERVAL 30 SECOND)
-                            " . ($successWaitSec > 0 ? "AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$successWaitSec} SECOND)" : "") . "
+                            telemetry_updated_at IS NOT NULL
+                            AND telemetry_updated_at >= (requested_date - INTERVAL '30 seconds')
+                            " . ($successWaitSec > 0 ? "AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$successWaitSec} seconds')" : "") . "
                         )
                         OR (
-                            (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < DATE_SUB(`requested_date`, INTERVAL 30 SECOND))
-                            AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$retryWaitSec} SECOND)
+                            (telemetry_updated_at IS NULL OR telemetry_updated_at < (requested_date - INTERVAL '30 seconds'))
+                            AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$retryWaitSec} seconds')
                         )
                     )";
+                    if ($driver === 'sqlite') {
+                        $intervalFilterMysql = " AND (
+                            `requested_date` IS NULL
+                            OR (
+                                `telemetry_updated_at` IS NOT NULL
+                                AND `telemetry_updated_at` >= datetime(`requested_date`, '-30 seconds')
+                                " . ($successWaitSec > 0 ? "AND `requested_date` <= datetime('now', '-{$successWaitSec} seconds')" : "") . "
+                            )
+                            OR (
+                                (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < datetime(`requested_date`, '-30 seconds'))
+                                AND `requested_date` <= datetime('now', '-{$retryWaitSec} seconds')
+                            )
+                        )";
+                    } else {
+                        $intervalFilterMysql = " AND (
+                            `requested_date` IS NULL
+                            OR (
+                                `telemetry_updated_at` IS NOT NULL
+                                AND `telemetry_updated_at` >= DATE_SUB(`requested_date`, INTERVAL 30 SECOND)
+                                " . ($successWaitSec > 0 ? "AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$successWaitSec} SECOND)" : "") . "
+                            )
+                            OR (
+                                (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < DATE_SUB(`requested_date`, INTERVAL 30 SECOND))
+                                AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$retryWaitSec} SECOND)
+                            )
+                        )";
+                    }
                 }
 
                 $botFilterPgsql = "";
@@ -706,11 +713,13 @@ class PollingQueueService implements PollingQueueServiceInterface
             return null;
         }
 
-        // Patikriname ar šis botas yra įjungtas ir ar dabartinė valanda patenka į jo aktyvumo langą
+        // Patikriname ar šis botas yra įjungtas ir ar dabartinė valanda patenka į jo aktyvumo langą.
+        // Jei ne jo darbo valandos, vis tiek leidžiame paimti mazgus su requested_date IS NULL (rankiniu būdu nuresetintus į eilės pradžią).
         $botPolicy = $this->getBotPollingPolicy($cleanBotId);
-        if (!$botPolicy['enabled'] || !$botPolicy['within_active_hours']) {
-            return null; // Botas išjungtas arba šiuo metu ne jo nustatytos darbo valandos
+        if (!$botPolicy['enabled']) {
+            return null; // Botas išjungtas
         }
+        $outsideActiveHours = !$botPolicy['within_active_hours'];
 
         $this->syncFailedTelemetryAttempts(180);
 
@@ -723,49 +732,52 @@ class PollingQueueService implements PollingQueueServiceInterface
         $successWaitSec = ($minIntervalMins > 0) ? ($minIntervalMins * 60) : 180;
         $retryWaitSec = ($retryIntervalMins > 0) ? max(180, $retryIntervalMins * 60) : 180;
 
-        // Jei paskutinis bandymas buvo SĖKMINGAS (telemetry_updated_at >= requested_date - 30s),
-        // laukiame pagrindinio telemetrijos intervalo ($successWaitSec).
-        // Jei paskutinis bandymas buvo NESĖKMINGAS (fail/timeout: telemetry_updated_at < requested_date - 30s),
-        // laukiame pakartotinio bandymo po fail intervalo ($retryWaitSec).
-        $timingFilterPgsql = " AND (
-            requested_date IS NULL
-            OR (
-                telemetry_updated_at IS NOT NULL
-                AND telemetry_updated_at >= (requested_date - INTERVAL '30 seconds')
-                AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$successWaitSec} seconds')
-            )
-            OR (
-                (telemetry_updated_at IS NULL OR telemetry_updated_at < (requested_date - INTERVAL '30 seconds'))
-                AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$retryWaitSec} seconds')
-            )
-        )";
-
-        if ($driver === 'sqlite') {
-            $timingFilterMysql = " AND (
-                `requested_date` IS NULL
-                OR (
-                    `telemetry_updated_at` IS NOT NULL
-                    AND `telemetry_updated_at` >= datetime(`requested_date`, '-30 seconds')
-                    AND `requested_date` <= datetime('now', '-{$successWaitSec} seconds')
-                )
-                OR (
-                    (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < datetime(`requested_date`, '-30 seconds'))
-                    AND `requested_date` <= datetime('now', '-{$retryWaitSec} seconds')
-                )
-            )";
+        // Jei šiuo metu ne boto darbo valandos, imame TIK mazgus su requested_date IS NULL.
+        // Darbo valandomis: po sėkmės laukiame pagrindinio intervalo ($successWaitSec), po fail – pakartotinio bandymo intervalo ($retryWaitSec).
+        if ($outsideActiveHours) {
+            $timingFilterPgsql = " AND requested_date IS NULL";
+            $timingFilterMysql = " AND `requested_date` IS NULL";
         } else {
-            $timingFilterMysql = " AND (
-                `requested_date` IS NULL
+            $timingFilterPgsql = " AND (
+                requested_date IS NULL
                 OR (
-                    `telemetry_updated_at` IS NOT NULL
-                    AND `telemetry_updated_at` >= DATE_SUB(`requested_date`, INTERVAL 30 SECOND)
-                    AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$successWaitSec} SECOND)
+                    telemetry_updated_at IS NOT NULL
+                    AND telemetry_updated_at >= (requested_date - INTERVAL '30 seconds')
+                    AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$successWaitSec} seconds')
                 )
                 OR (
-                    (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < DATE_SUB(`requested_date`, INTERVAL 30 SECOND))
-                    AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$retryWaitSec} SECOND)
+                    (telemetry_updated_at IS NULL OR telemetry_updated_at < (requested_date - INTERVAL '30 seconds'))
+                    AND requested_date <= (CURRENT_TIMESTAMP - INTERVAL '{$retryWaitSec} seconds')
                 )
             )";
+
+            if ($driver === 'sqlite') {
+                $timingFilterMysql = " AND (
+                    `requested_date` IS NULL
+                    OR (
+                        `telemetry_updated_at` IS NOT NULL
+                        AND `telemetry_updated_at` >= datetime(`requested_date`, '-30 seconds')
+                        AND `requested_date` <= datetime('now', '-{$successWaitSec} seconds')
+                    )
+                    OR (
+                        (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < datetime(`requested_date`, '-30 seconds'))
+                        AND `requested_date` <= datetime('now', '-{$retryWaitSec} seconds')
+                    )
+                )";
+            } else {
+                $timingFilterMysql = " AND (
+                    `requested_date` IS NULL
+                    OR (
+                        `telemetry_updated_at` IS NOT NULL
+                        AND `telemetry_updated_at` >= DATE_SUB(`requested_date`, INTERVAL 30 SECOND)
+                        AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$successWaitSec} SECOND)
+                    )
+                    OR (
+                        (`telemetry_updated_at` IS NULL OR `telemetry_updated_at` < DATE_SUB(`requested_date`, INTERVAL 30 SECOND))
+                        AND `requested_date` <= DATE_SUB(NOW(), INTERVAL {$retryWaitSec} SECOND)
+                    )
+                )";
+            }
         }
 
         $botFilterPgsql = "";
@@ -1433,7 +1445,7 @@ SQL;
     }
 
     /**
-     * Nustato telemetry_fail_count = 0 ir pažymi last_failed_request_at = requested_date visiems mazgams.
+     * Nustato telemetry_fail_count = 0 ir pažymi last_failed_request_at = requested_date visiems arba nurodyto boto mazgams.
      */
     public function resetAllFailCounts(?string $botId = null): int
     {
@@ -1444,8 +1456,8 @@ SQL;
             $where = [];
             $params = [];
             if (!empty($botId)) {
-                $where[] = "bot_id = :bot_id";
-                $params[':bot_id'] = $botId;
+                $where[] = "UPPER(bot_id) = UPPER(:bot_id)";
+                $params[':bot_id'] = trim($botId);
             }
             $whereSql = !empty($where) ? "WHERE " . implode(" AND ", $where) : "";
             $stmt = $this->pdo->prepare("UPDATE nodes SET telemetry_fail_count = 0, last_failed_request_at = requested_date {$whereSql}");
@@ -1457,7 +1469,7 @@ SQL;
     }
 
     /**
-     * Nustato requested_date = NULL visiems arba nurodyto boto mazgams.
+     * Nustato requested_date = NULL (ir pasirinktinai fail=0) visiems arba nurodyto boto kartotuvams.
      */
     public function resetAllRequestedDates(?string $botId = null, bool $monitoredOnly = true, bool $resetFailCount = false): int
     {
@@ -1469,18 +1481,16 @@ SQL;
             $updateCol = ($driver === 'pgsql') ? '"update"' : '`update`';
             $repCol = ($driver === 'pgsql') ? 'is_repeater' : '`is_repeater`';
 
-            $where = [];
+            $where = ["({$repCol} = 1 OR {$repCol} = true)"];
             $params = [];
 
             if ($monitoredOnly) {
                 $where[] = "({$updateCol} = 1 OR {$updateCol} = true)";
-            } else {
-                $where[] = "({$repCol} = 1 OR {$repCol} = true)";
             }
 
             if (!empty($botId)) {
-                $where[] = "bot_id = :bot_id";
-                $params[':bot_id'] = $botId;
+                $where[] = "UPPER(bot_id) = UPPER(:bot_id)";
+                $params[':bot_id'] = trim($botId);
             }
 
             $whereSql = !empty($where) ? "WHERE " . implode(" AND ", $where) : "";

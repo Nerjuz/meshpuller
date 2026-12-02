@@ -2572,7 +2572,7 @@
                             <div style="font-size: 0.70rem; color: var(--text-dim);">Eilės ir ryšio klaidų skaitiklis</div>
                         </div>
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                            <button type="button" class="admin-btn-secondary admin-btn-sm" onclick="resetActiveAdminNodeQueue()" title="Nukreipti šį mazgą į eilės pradžią">⚡ Į eilės pradžią</button>
+                            <button type="button" class="admin-btn-secondary admin-btn-sm" onclick="resetActiveAdminNodeQueue()" title="Paimti telemetriją dabar: eilės pradžia, fail=0, nepaisant boto darbo valandų">⚡ Paimti dabar</button>
                             <button type="button" class="admin-btn-secondary admin-btn-sm" id="btnAdminResetFail" onclick="resetActiveAdminNodeFail()" title="Išvalyti klaidų skaičių">🔄 Nulinti klaidas</button>
                         </div>
                     </div>
@@ -4583,11 +4583,11 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'same-origin',
-                    body: JSON.stringify({ public_key: pubKey })
+                    body: JSON.stringify({ public_key: pubKey, force_poll: true })
                 });
                 const data = await res.json();
                 if (data.success) {
-                    showMapToast('Mazgas nukreiptas į eilės pradžią! ⚡', 'success');
+                    showMapToast('Mazgas pažymėtas momentinei telemetrijai (nepaisant boto darbo valandų)! ⚡', 'success');
                 } else {
                     alert('Klaida: ' + (data.error || 'Nepavyko'));
                 }
