@@ -163,34 +163,41 @@ if ($dbConnected && $repository !== null) {
         $apiLogEndpointName = '/api/raw';
     }
 
+    // Kliento IP adreso nustatymas (palaikomas Cloudflare ir reverse proxy)
+    $clientIp = '';
+    if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
+        $clientIp = trim((string)$_SERVER['HTTP_CF_CONNECTING_IP']);
+    } elseif (!empty($_SERVER['HTTP_X_REAL_IP'])) {
+        $clientIp = trim((string)$_SERVER['HTTP_X_REAL_IP']);
+    } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+        $parts = explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']);
+        $clientIp = trim($parts[0]);
+    } elseif (!empty($_SERVER['REMOTE_ADDR'])) {
+        $clientIp = trim((string)$_SERVER['REMOTE_ADDR']);
+    }
+    $clientUserAgent = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
+    $apiRequestBlocked = false;
+    $apiBlockRuleId = null;
+
     register_shutdown_function(function () use (
         $repository,
         $apiRequestStartTime,
         $method,
         $apiLogEndpointName,
-        $apiRawInputForLog
+        $apiRawInputForLog,
+        $clientIp,
+        $clientUserAgent,
+        &$apiRequestBlocked,
+        &$apiBlockRuleId
     ) {
         try {
-            $responseContent = ob_get_contents();
+            $responseContent = $apiRequestBlocked ? '' : ob_get_contents();
             if ($responseContent === false) {
                 $responseContent = '';
             }
-            $responseSize = strlen($responseContent);
+            $responseSize = $apiRequestBlocked ? 0 : strlen($responseContent);
             $durationMs = (int)round((microtime(true) - $apiRequestStartTime) * 1000);
-            $statusCode = (int)(http_response_code() ?: 200);
-
-            // Kliento IP adreso nustatymas (palaikomas Cloudflare ir reverse proxy)
-            $clientIp = '';
-            if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
-                $clientIp = trim((string)$_SERVER['HTTP_CF_CONNECTING_IP']);
-            } elseif (!empty($_SERVER['HTTP_X_REAL_IP'])) {
-                $clientIp = trim((string)$_SERVER['HTTP_X_REAL_IP']);
-            } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-                $parts = explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']);
-                $clientIp = trim($parts[0]);
-            } elseif (!empty($_SERVER['REMOTE_ADDR'])) {
-                $clientIp = trim((string)$_SERVER['REMOTE_ADDR']);
-            }
+            $statusCode = $apiRequestBlocked ? 404 : (int)(http_response_code() ?: 200);
 
             // Bot ID nustatymas iš GET, Header arba POST body
             $detectedBotId = $_GET['bot_id'] ?? ($_GET['bot'] ?? ($_SERVER['HTTP_X_BOT_ID'] ?? null));
@@ -221,6 +228,12 @@ if ($dbConnected && $repository !== null) {
                     $capturedHeaders[$label] = (string)$_SERVER[$serverKey];
                 }
             }
+            if ($apiRequestBlocked) {
+                $capturedHeaders['API-Blocked'] = 'true';
+                if ($apiBlockRuleId !== null) {
+                    $capturedHeaders['API-Block-Rule-ID'] = (string)$apiBlockRuleId;
+                }
+            }
             if (function_exists('headers_list')) {
                 foreach (headers_list() as $hLine) {
                     if (stripos($hLine, 'X-Cache:') === 0) {
@@ -235,8 +248,9 @@ if ($dbConnected && $repository !== null) {
                 'endpoint'      => $apiLogEndpointName,
                 'request_uri'   => $_SERVER['REQUEST_URI'] ?? '/',
                 'bot_id'        => $detectedBotId,
-                'user_agent'    => $_SERVER['HTTP_USER_AGENT'] ?? '',
+                'user_agent'    => $clientUserAgent,
                 'status_code'   => $statusCode,
+                'is_blocked'    => $apiRequestBlocked,
                 'duration_ms'   => $durationMs,
                 'response_size' => $responseSize,
                 'request_body'  => $apiRawInputForLog,
@@ -247,6 +261,28 @@ if ($dbConnected && $repository !== null) {
             // Niekada netrikdome atsakymo grąžinimo
         }
     });
+
+    // 🚫 Patikriname, ar šis klientas (IP + User-Agent) yra užblokuotas
+    try {
+        $matchedBlockRule = $repository->findMatchingApiBlockRule($clientIp, $clientUserAgent);
+        if ($matchedBlockRule !== null) {
+            $apiRequestBlocked = true;
+            $apiBlockRuleId = (int)$matchedBlockRule['id'];
+            $repository->recordApiBlockHit($apiBlockRuleId);
+
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
+            if (function_exists('header_remove')) {
+                header_remove();
+            }
+            http_response_code(404);
+            header('Content-Length: 0');
+            exit;
+        }
+    } catch (\Throwable $e) {
+        // Jei patikra nepavyko, API tęsia įprastą darbą
+    }
 }
 
 if ($isDirectNodeRootRequest && !$isNodeListEndpoint && !$isNodeDetailEndpoint) {

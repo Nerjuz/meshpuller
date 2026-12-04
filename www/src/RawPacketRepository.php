@@ -585,4 +585,39 @@ class RawPacketRepository implements
     {
         return $this->apiLogRepo->clearLogs($mode);
     }
+
+    public function findMatchingApiBlockRule(string $ipAddress, ?string $userAgent = ''): ?array
+    {
+        return $this->apiLogRepo->findMatchingBlockRule($ipAddress, $userAgent);
+    }
+
+    public function recordApiBlockHit(int $ruleId): void
+    {
+        $this->apiLogRepo->recordBlockHit($ruleId);
+    }
+
+    public function getApiBlockRules(): array
+    {
+        return $this->apiLogRepo->getBlockRules();
+    }
+
+    public function addApiBlockRule(
+        string $ipAddress,
+        string $userAgent = '',
+        bool $matchUserAgent = true,
+        ?string $clientType = null,
+        ?string $reason = null
+    ): array {
+        return $this->apiLogRepo->addBlockRule($ipAddress, $userAgent, $matchUserAgent, $clientType, $reason);
+    }
+
+    public function deleteApiBlockRule(int $id): bool
+    {
+        return $this->apiLogRepo->deleteBlockRule($id);
+    }
+
+    public function unblockApiClient(string $ipAddress, string $userAgent = ''): int
+    {
+        return $this->apiLogRepo->unblockByIpAndUa($ipAddress, $userAgent);
+    }
 }

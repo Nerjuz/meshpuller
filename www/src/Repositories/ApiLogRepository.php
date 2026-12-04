@@ -25,7 +25,8 @@ class ApiLogRepository
             return;
         }
         try {
-            if ($this->getDriver() === 'pgsql') {
+            $driver = $this->getDriver();
+            if ($driver === 'pgsql') {
                 $sql = <<<SQL
                 CREATE TABLE IF NOT EXISTS api_logs (
                     id BIGSERIAL PRIMARY KEY,
@@ -37,6 +38,7 @@ class ApiLogRepository
                     user_agent TEXT NULL,
                     client_type VARCHAR(32) NOT NULL DEFAULT 'Unknown',
                     status_code SMALLINT NOT NULL DEFAULT 200,
+                    is_blocked BOOLEAN NOT NULL DEFAULT false,
                     duration_ms INT NULL,
                     response_size INT NULL,
                     request_body TEXT NULL,
@@ -50,7 +52,23 @@ class ApiLogRepository
                 CREATE INDEX IF NOT EXISTS idx_api_logs_client_type ON api_logs (client_type);
                 CREATE INDEX IF NOT EXISTS idx_api_logs_bot_id ON api_logs (bot_id);
                 CREATE INDEX IF NOT EXISTS idx_api_logs_status ON api_logs (status_code);
+                ALTER TABLE api_logs ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT false;
+                CREATE INDEX IF NOT EXISTS idx_api_logs_is_blocked ON api_logs (is_blocked);
+
+                CREATE TABLE IF NOT EXISTS api_block_rules (
+                    id BIGSERIAL PRIMARY KEY,
+                    ip_address VARCHAR(64) NOT NULL,
+                    user_agent VARCHAR(512) NOT NULL DEFAULT '',
+                    match_user_agent BOOLEAN NOT NULL DEFAULT true,
+                    client_type VARCHAR(32) NULL,
+                    reason VARCHAR(255) NULL,
+                    hit_count INT NOT NULL DEFAULT 0,
+                    last_hit_at TIMESTAMP WITHOUT TIME ZONE NULL,
+                    created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_api_block_rules_ip ON api_block_rules (ip_address);
 SQL;
+                $this->pdo->exec($sql);
             } else {
                 $sql = <<<SQL
                 CREATE TABLE IF NOT EXISTS `api_logs` (
@@ -63,6 +81,7 @@ SQL;
                     `user_agent`    TEXT NULL DEFAULT NULL,
                     `client_type`   VARCHAR(32) NOT NULL DEFAULT 'Unknown',
                     `status_code`   SMALLINT NOT NULL DEFAULT 200,
+                    `is_blocked`    TINYINT(1) NOT NULL DEFAULT 0,
                     `duration_ms`   INT NULL DEFAULT NULL,
                     `response_size` INT NULL DEFAULT NULL,
                     `request_body`  LONGTEXT NULL DEFAULT NULL,
@@ -74,11 +93,39 @@ SQL;
                     INDEX `idx_api_logs_endpoint` (`endpoint`),
                     INDEX `idx_api_logs_client_type` (`client_type`),
                     INDEX `idx_api_logs_bot_id` (`bot_id`),
-                    INDEX `idx_api_logs_status` (`status_code`)
+                    INDEX `idx_api_logs_status` (`status_code`),
+                    INDEX `idx_api_logs_is_blocked` (`is_blocked`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 SQL;
+                $this->pdo->exec($sql);
+
+                // Automatinė migracija esamai api_logs lentelei: pridėti is_blocked stulpelį, jei jo dar nėra
+                try {
+                    $colStmt = $this->pdo->query("SHOW COLUMNS FROM `api_logs` LIKE 'is_blocked'");
+                    if (!$colStmt || !$colStmt->fetch(PDO::FETCH_ASSOC)) {
+                        $this->pdo->exec("ALTER TABLE `api_logs` ADD COLUMN `is_blocked` TINYINT(1) NOT NULL DEFAULT 0 AFTER `status_code`");
+                        try {
+                            $this->pdo->exec("ALTER TABLE `api_logs` ADD INDEX `idx_api_logs_is_blocked` (`is_blocked`)");
+                        } catch (\Throwable $e) {}
+                    }
+                } catch (\Throwable $e) {}
+
+                $blockSql = <<<SQL
+                CREATE TABLE IF NOT EXISTS `api_block_rules` (
+                    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    `ip_address`       VARCHAR(64) NOT NULL,
+                    `user_agent`       VARCHAR(512) NOT NULL DEFAULT '',
+                    `match_user_agent` TINYINT(1) NOT NULL DEFAULT 1,
+                    `client_type`      VARCHAR(32) NULL DEFAULT NULL,
+                    `reason`           VARCHAR(255) NULL DEFAULT NULL,
+                    `hit_count`        INT UNSIGNED NOT NULL DEFAULT 0,
+                    `last_hit_at`      TIMESTAMP NULL DEFAULT NULL,
+                    `created_at`       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    INDEX `idx_api_block_rules_ip` (`ip_address`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+SQL;
+                $this->pdo->exec($blockSql);
             }
-            $this->pdo->exec($sql);
             self::$tableChecked = true;
         } catch (\Throwable $e) {
             // Ignoruojame jei nepavyko sukurti
@@ -169,6 +216,7 @@ SQL;
             $userAgent = isset($data['user_agent']) ? substr((string)$data['user_agent'], 0, 2000) : null;
             $clientType = $data['client_type'] ?? self::classifyClient($userAgent, $botId, $endpoint);
             $statusCode = (int)($data['status_code'] ?? 200);
+            $isBlocked = !empty($data['is_blocked']);
             $durationMs = isset($data['duration_ms']) ? (int)$data['duration_ms'] : null;
             $responseSize = isset($data['response_size']) ? (int)$data['response_size'] : null;
 
@@ -186,30 +234,34 @@ SQL;
             $stmt = $this->pdo->prepare("
                 INSERT INTO api_logs (
                     ip_address, method, endpoint, request_uri, bot_id,
-                    user_agent, client_type, status_code, duration_ms,
+                    user_agent, client_type, status_code, is_blocked, duration_ms,
                     response_size, request_body, response_body, headers_json
                 ) VALUES (
                     :ip_address, :method, :endpoint, :request_uri, :bot_id,
-                    :user_agent, :client_type, :status_code, :duration_ms,
+                    :user_agent, :client_type, :status_code, :is_blocked, :duration_ms,
                     :response_size, :request_body, :response_body, :headers_json
                 )
             ");
 
-            $stmt->execute([
-                ':ip_address' => $ipAddress,
-                ':method' => $method,
-                ':endpoint' => $endpoint,
-                ':request_uri' => $requestUri,
-                ':bot_id' => $botId,
-                ':user_agent' => $userAgent,
-                ':client_type' => $clientType,
-                ':status_code' => $statusCode,
-                ':duration_ms' => $durationMs,
-                ':response_size' => $responseSize,
-                ':request_body' => $requestBody,
-                ':response_body' => $responseBody,
-                ':headers_json' => $headersJson,
-            ]);
+            $stmt->bindValue(':ip_address', $ipAddress);
+            $stmt->bindValue(':method', $method);
+            $stmt->bindValue(':endpoint', $endpoint);
+            $stmt->bindValue(':request_uri', $requestUri);
+            $stmt->bindValue(':bot_id', $botId);
+            $stmt->bindValue(':user_agent', $userAgent);
+            $stmt->bindValue(':client_type', $clientType);
+            $stmt->bindValue(':status_code', $statusCode, PDO::PARAM_INT);
+            if ($this->getDriver() === 'pgsql') {
+                $stmt->bindValue(':is_blocked', $isBlocked, PDO::PARAM_BOOL);
+            } else {
+                $stmt->bindValue(':is_blocked', $isBlocked ? 1 : 0, PDO::PARAM_INT);
+            }
+            $stmt->bindValue(':duration_ms', $durationMs, $durationMs === null ? PDO::PARAM_NULL : PDO::PARAM_INT);
+            $stmt->bindValue(':response_size', $responseSize, $responseSize === null ? PDO::PARAM_NULL : PDO::PARAM_INT);
+            $stmt->bindValue(':request_body', $requestBody);
+            $stmt->bindValue(':response_body', $responseBody);
+            $stmt->bindValue(':headers_json', $headersJson);
+            $stmt->execute();
 
             // Kartais (1 iš 100 užklausų) automatiškai apvalome įrašus, senesnius nei 14 d. arba viršijančius 15000 eilučių
             if (mt_rand(1, 100) === 1) {
@@ -332,7 +384,11 @@ SQL;
 
         if (!empty($filters['status']) && $filters['status'] !== 'all') {
             $st = trim((string)$filters['status']);
-            if ($st === '2xx') {
+            if ($st === 'blocked') {
+                $where[] = ($this->getDriver() === 'pgsql') ? "is_blocked = TRUE" : "is_blocked = 1";
+            } elseif ($st === 'not_blocked') {
+                $where[] = ($this->getDriver() === 'pgsql') ? "is_blocked = FALSE" : "is_blocked = 0";
+            } elseif ($st === '2xx') {
                 $where[] = "(status_code >= 200 AND status_code < 300)";
             } elseif ($st === '4xx') {
                 $where[] = "(status_code >= 400 AND status_code < 500)";
@@ -365,6 +421,7 @@ SQL;
             'client_type' => 'client_type',
             'bot_id' => 'bot_id',
             'status_code' => 'status_code',
+            'is_blocked' => 'is_blocked',
             'duration_ms' => 'duration_ms',
             'response_size' => 'response_size',
         ];
@@ -383,6 +440,7 @@ SQL;
                 user_agent,
                 client_type,
                 status_code,
+                is_blocked,
                 duration_ms,
                 response_size,
                 SUBSTRING(request_body, 1, 300) AS request_preview,
@@ -403,6 +461,10 @@ SQL;
         $stmt->execute();
 
         $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($items as &$item) {
+            $item['is_blocked'] = !empty($item['is_blocked']) && $item['is_blocked'] !== 'f';
+        }
+        unset($item);
 
         return [
             'items' => $items,
@@ -421,7 +483,11 @@ SQL;
         $stmt->execute([':id' => $id]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        return $row ?: null;
+        if (!$row) {
+            return null;
+        }
+        $row['is_blocked'] = !empty($row['is_blocked']) && $row['is_blocked'] !== 'f';
+        return $row;
     }
 
     /**
@@ -438,11 +504,14 @@ SQL;
             'browser_count' => 0,
             'bot_script_count' => 0,
             'error_count' => 0,
+            'blocked_count' => 0,
+            'block_rules_count' => 0,
             'top_ips' => [],
             'endpoints' => [],
         ];
 
         try {
+            $blockedCond = ($this->getDriver() === 'pgsql') ? 'is_blocked = TRUE' : 'is_blocked = 1';
             $summaryStmt = $this->pdo->query("
                 SELECT
                     COUNT(*) AS total,
@@ -450,7 +519,8 @@ SQL;
                     SUM(CASE WHEN client_type = 'ESP32' THEN 1 ELSE 0 END) AS esp32_count,
                     SUM(CASE WHEN client_type = 'Browser' THEN 1 ELSE 0 END) AS browser_count,
                     SUM(CASE WHEN client_type IN ('Crawler/Bot', 'CLI/Script', 'Empty-UA', 'Unknown') THEN 1 ELSE 0 END) AS bot_script_count,
-                    SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS error_count
+                    SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS error_count,
+                    SUM(CASE WHEN {$blockedCond} THEN 1 ELSE 0 END) AS blocked_count
                 FROM api_logs
             ");
             $row = $summaryStmt->fetch(PDO::FETCH_ASSOC);
@@ -461,7 +531,13 @@ SQL;
                 $stats['browser_count'] = (int)($row['browser_count'] ?? 0);
                 $stats['bot_script_count'] = (int)($row['bot_script_count'] ?? 0);
                 $stats['error_count'] = (int)($row['error_count'] ?? 0);
+                $stats['blocked_count'] = (int)($row['blocked_count'] ?? 0);
             }
+
+            try {
+                $rulesCountStmt = $this->pdo->query("SELECT COUNT(*) FROM api_block_rules");
+                $stats['block_rules_count'] = (int)$rulesCountStmt->fetchColumn();
+            } catch (\Throwable $e) {}
 
             // Aktyviausi IP adresai (Top 12)
             $topIpsStmt = $this->pdo->query("
@@ -519,5 +595,235 @@ SQL;
         $stmt = $this->pdo->prepare("DELETE FROM api_logs");
         $stmt->execute();
         return $stmt->rowCount();
+    }
+
+    // =========================================================================
+    // 🚫 API BLOKAVIMO TAISYKLĖS (pagal IP adresą ir Klientą / User-Agent)
+    // =========================================================================
+
+    private static function normalizeIp(string $ipAddress): string
+    {
+        return substr(trim($ipAddress), 0, 64);
+    }
+
+    private static function normalizeUserAgent(?string $userAgent): string
+    {
+        return substr(trim((string)$userAgent), 0, 512);
+    }
+
+    /**
+     * Patikrina, ar užklausa (IP + User-Agent) atitinka bent vieną aktyvią blokavimo taisyklę.
+     * Grąžina atitikusią taisyklę arba null.
+     */
+    public function findMatchingBlockRule(string $ipAddress, ?string $userAgent = ''): ?array
+    {
+        $ip = self::normalizeIp($ipAddress);
+        if ($ip === '') {
+            return null;
+        }
+
+        try {
+            $this->ensureTableExists();
+            $stmt = $this->pdo->prepare("
+                SELECT id, ip_address, user_agent, match_user_agent, client_type, reason, hit_count, last_hit_at, created_at
+                FROM api_block_rules
+                WHERE ip_address = :ip_address
+                ORDER BY id DESC
+            ");
+            $stmt->execute([':ip_address' => $ip]);
+            $rules = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            if (!$rules) {
+                return null;
+            }
+
+            $reqUa = self::normalizeUserAgent($userAgent);
+            foreach ($rules as $rule) {
+                $matchUa = !empty($rule['match_user_agent']) && $rule['match_user_agent'] !== 'f';
+                if (!$matchUa) {
+                    return $rule;
+                }
+                $ruleUa = self::normalizeUserAgent($rule['user_agent'] ?? '');
+                if ($ruleUa === $reqUa) {
+                    return $rule;
+                }
+            }
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Padidina užblokuotų užklausų skaitliuką konkrečiai blokavimo taisyklei
+     */
+    public function recordBlockHit(int $ruleId): void
+    {
+        if ($ruleId <= 0) {
+            return;
+        }
+        try {
+            $stmt = $this->pdo->prepare("
+                UPDATE api_block_rules
+                SET hit_count = hit_count + 1,
+                    last_hit_at = CURRENT_TIMESTAMP
+                WHERE id = :id
+            ");
+            $stmt->execute([':id' => $ruleId]);
+        } catch (\Throwable $e) {}
+    }
+
+    /**
+     * Grąžina visas aktyvias API blokavimo taisykles
+     */
+    public function getBlockRules(): array
+    {
+        $this->ensureTableExists();
+        try {
+            $stmt = $this->pdo->query("
+                SELECT id, ip_address, user_agent, match_user_agent, client_type, reason, hit_count, last_hit_at, created_at
+                FROM api_block_rules
+                ORDER BY id DESC
+            ");
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            foreach ($rows as &$row) {
+                $row['id'] = (int)$row['id'];
+                $row['hit_count'] = (int)($row['hit_count'] ?? 0);
+                $row['match_user_agent'] = !empty($row['match_user_agent']) && $row['match_user_agent'] !== 'f';
+            }
+            unset($row);
+            return $rows;
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * Prideda naują API blokavimo taisyklę (IP + User-Agent). Jei identiška taisyklė jau yra – grąžina ją be dublikato.
+     */
+    public function addBlockRule(
+        string $ipAddress,
+        string $userAgent = '',
+        bool $matchUserAgent = true,
+        ?string $clientType = null,
+        ?string $reason = null
+    ): array {
+        $this->ensureTableExists();
+
+        $ip = self::normalizeIp($ipAddress);
+        if ($ip === '') {
+            throw new \InvalidArgumentException('IP adresas negali būti tuščias.');
+        }
+
+        $ua = $matchUserAgent ? self::normalizeUserAgent($userAgent) : '';
+        $ct = ($clientType !== null && trim($clientType) !== '')
+            ? substr(trim($clientType), 0, 32)
+            : self::classifyClient($ua, null, '');
+        $rsn = ($reason !== null && trim($reason) !== '') ? substr(trim($reason), 0, 255) : null;
+
+        // Patikriname, ar tokia pati taisyklė jau egzistuoja
+        $existingStmt = $this->pdo->prepare("
+            SELECT id, ip_address, user_agent, match_user_agent, client_type, reason, hit_count, last_hit_at, created_at
+            FROM api_block_rules
+            WHERE ip_address = :ip_address
+        ");
+        $existingStmt->execute([':ip_address' => $ip]);
+        $existingRows = $existingStmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        foreach ($existingRows as $ex) {
+            $exMatchUa = !empty($ex['match_user_agent']) && $ex['match_user_agent'] !== 'f';
+            $exUa = self::normalizeUserAgent($ex['user_agent'] ?? '');
+            if ($exMatchUa === $matchUserAgent && $exUa === $ua) {
+                $ex['id'] = (int)$ex['id'];
+                $ex['hit_count'] = (int)($ex['hit_count'] ?? 0);
+                $ex['match_user_agent'] = $exMatchUa;
+                $ex['already_exists'] = true;
+                return $ex;
+            }
+        }
+
+        if ($this->getDriver() === 'pgsql') {
+            $insertStmt = $this->pdo->prepare("
+                INSERT INTO api_block_rules (ip_address, user_agent, match_user_agent, client_type, reason)
+                VALUES (:ip_address, :user_agent, :match_user_agent, :client_type, :reason)
+                RETURNING id
+            ");
+            $insertStmt->bindValue(':ip_address', $ip);
+            $insertStmt->bindValue(':user_agent', $ua);
+            $insertStmt->bindValue(':match_user_agent', $matchUserAgent, PDO::PARAM_BOOL);
+            $insertStmt->bindValue(':client_type', $ct);
+            $insertStmt->bindValue(':reason', $rsn);
+            $insertStmt->execute();
+            $newId = (int)$insertStmt->fetchColumn();
+        } else {
+            $insertStmt = $this->pdo->prepare("
+                INSERT INTO api_block_rules (ip_address, user_agent, match_user_agent, client_type, reason)
+                VALUES (:ip_address, :user_agent, :match_user_agent, :client_type, :reason)
+            ");
+            $insertStmt->bindValue(':ip_address', $ip);
+            $insertStmt->bindValue(':user_agent', $ua);
+            $insertStmt->bindValue(':match_user_agent', $matchUserAgent ? 1 : 0, PDO::PARAM_INT);
+            $insertStmt->bindValue(':client_type', $ct);
+            $insertStmt->bindValue(':reason', $rsn);
+            $insertStmt->execute();
+            $newId = (int)$this->pdo->lastInsertId();
+        }
+        return [
+            'id' => $newId,
+            'ip_address' => $ip,
+            'user_agent' => $ua,
+            'match_user_agent' => $matchUserAgent,
+            'client_type' => $ct,
+            'reason' => $rsn,
+            'hit_count' => 0,
+            'last_hit_at' => null,
+            'already_exists' => false,
+        ];
+    }
+
+    /**
+     * Ištrina (atblokuoja) blokavimo taisyklę pagal ID
+     */
+    public function deleteBlockRule(int $id): bool
+    {
+        $this->ensureTableExists();
+        if ($id <= 0) {
+            return false;
+        }
+        $stmt = $this->pdo->prepare("DELETE FROM api_block_rules WHERE id = :id");
+        $stmt->execute([':id' => $id]);
+        return $stmt->rowCount() > 0;
+    }
+
+    /**
+     * Atblokuoja taisykles, atitinkančias nurodytą IP ir User-Agent
+     */
+    public function unblockByIpAndUa(string $ipAddress, string $userAgent = ''): int
+    {
+        $this->ensureTableExists();
+        $ip = self::normalizeIp($ipAddress);
+        if ($ip === '') {
+            return 0;
+        }
+        $ua = self::normalizeUserAgent($userAgent);
+
+        $stmt = $this->pdo->prepare("
+            SELECT id, user_agent, match_user_agent
+            FROM api_block_rules
+            WHERE ip_address = :ip_address
+        ");
+        $stmt->execute([':ip_address' => $ip]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $deleted = 0;
+        foreach ($rows as $r) {
+            $matchUa = !empty($r['match_user_agent']) && $r['match_user_agent'] !== 'f';
+            $rUa = self::normalizeUserAgent($r['user_agent'] ?? '');
+            if (!$matchUa || $rUa === $ua) {
+                if ($this->deleteBlockRule((int)$r['id'])) {
+                    $deleted++;
+                }
+            }
+        }
+        return $deleted;
     }
 }

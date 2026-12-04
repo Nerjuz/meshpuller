@@ -586,7 +586,7 @@ SQL;
             }
         } catch (\Throwable $e) {}
 
-        // 6. api_logs lentelė (API užklausų žurnalas ir klientų/botų fiksavimas)
+        // 6. api_logs ir api_block_rules lentelės (API užklausų žurnalas ir klientų blokavimas)
         try {
             if ($driver === 'pgsql') {
                 $apiLogsSql = <<<SQL
@@ -600,6 +600,7 @@ SQL;
                     user_agent TEXT NULL,
                     client_type VARCHAR(32) NOT NULL DEFAULT 'Unknown',
                     status_code SMALLINT NOT NULL DEFAULT 200,
+                    is_blocked BOOLEAN NOT NULL DEFAULT false,
                     duration_ms INT NULL,
                     response_size INT NULL,
                     request_body TEXT NULL,
@@ -613,7 +614,23 @@ SQL;
                 CREATE INDEX IF NOT EXISTS idx_api_logs_client_type ON api_logs (client_type);
                 CREATE INDEX IF NOT EXISTS idx_api_logs_bot_id ON api_logs (bot_id);
                 CREATE INDEX IF NOT EXISTS idx_api_logs_status ON api_logs (status_code);
+                ALTER TABLE api_logs ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT false;
+                CREATE INDEX IF NOT EXISTS idx_api_logs_is_blocked ON api_logs (is_blocked);
+
+                CREATE TABLE IF NOT EXISTS api_block_rules (
+                    id BIGSERIAL PRIMARY KEY,
+                    ip_address VARCHAR(64) NOT NULL,
+                    user_agent VARCHAR(512) NOT NULL DEFAULT '',
+                    match_user_agent BOOLEAN NOT NULL DEFAULT true,
+                    client_type VARCHAR(32) NULL,
+                    reason VARCHAR(255) NULL,
+                    hit_count INT NOT NULL DEFAULT 0,
+                    last_hit_at TIMESTAMP WITHOUT TIME ZONE NULL,
+                    created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_api_block_rules_ip ON api_block_rules (ip_address);
 SQL;
+                $this->pdo->exec($apiLogsSql);
             } else {
                 $apiLogsSql = <<<SQL
                 CREATE TABLE IF NOT EXISTS `api_logs` (
@@ -626,6 +643,7 @@ SQL;
                     `user_agent`    TEXT NULL DEFAULT NULL,
                     `client_type`   VARCHAR(32) NOT NULL DEFAULT 'Unknown',
                     `status_code`   SMALLINT NOT NULL DEFAULT 200,
+                    `is_blocked`    TINYINT(1) NOT NULL DEFAULT 0,
                     `duration_ms`   INT NULL DEFAULT NULL,
                     `response_size` INT NULL DEFAULT NULL,
                     `request_body`  LONGTEXT NULL DEFAULT NULL,
@@ -637,11 +655,38 @@ SQL;
                     INDEX `idx_api_logs_endpoint` (`endpoint`),
                     INDEX `idx_api_logs_client_type` (`client_type`),
                     INDEX `idx_api_logs_bot_id` (`bot_id`),
-                    INDEX `idx_api_logs_status` (`status_code`)
+                    INDEX `idx_api_logs_status` (`status_code`),
+                    INDEX `idx_api_logs_is_blocked` (`is_blocked`)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 SQL;
+                $this->pdo->exec($apiLogsSql);
+
+                try {
+                    $colStmt = $this->pdo->query("SHOW COLUMNS FROM `api_logs` LIKE 'is_blocked'");
+                    if (!$colStmt || !$colStmt->fetch(\PDO::FETCH_ASSOC)) {
+                        $this->pdo->exec("ALTER TABLE `api_logs` ADD COLUMN `is_blocked` TINYINT(1) NOT NULL DEFAULT 0 AFTER `status_code`");
+                        try {
+                            $this->pdo->exec("ALTER TABLE `api_logs` ADD INDEX `idx_api_logs_is_blocked` (`is_blocked`)");
+                        } catch (\Throwable $e) {}
+                    }
+                } catch (\Throwable $e) {}
+
+                $blockRulesSql = <<<SQL
+                CREATE TABLE IF NOT EXISTS `api_block_rules` (
+                    `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                    `ip_address`       VARCHAR(64) NOT NULL,
+                    `user_agent`       VARCHAR(512) NOT NULL DEFAULT '',
+                    `match_user_agent` TINYINT(1) NOT NULL DEFAULT 1,
+                    `client_type`      VARCHAR(32) NULL DEFAULT NULL,
+                    `reason`           VARCHAR(255) NULL DEFAULT NULL,
+                    `hit_count`        INT UNSIGNED NOT NULL DEFAULT 0,
+                    `last_hit_at`      TIMESTAMP NULL DEFAULT NULL,
+                    `created_at`       TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    INDEX `idx_api_block_rules_ip` (`ip_address`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+SQL;
+                $this->pdo->exec($blockRulesSql);
             }
-            $this->pdo->exec($apiLogsSql);
         } catch (\Throwable $e) {}
 
         $this->ensureRoutingHtaccess();

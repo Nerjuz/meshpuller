@@ -767,6 +767,11 @@ SQL;
             $params[':node_search5'] = $n;
         }
 
+        if (!empty($filters['bot_id'])) {
+            $where[] = "UPPER(rp.bot_id) = UPPER(:bot_id)";
+            $params[':bot_id'] = trim((string)$filters['bot_id']);
+        }
+
         if (!empty($filters['direction'])) {
             $where[] = "rp.direction = :direction";
             $params[':direction'] = strtoupper(trim($filters['direction']));

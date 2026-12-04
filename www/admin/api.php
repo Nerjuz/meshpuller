@@ -633,6 +633,7 @@ if ($action === 'telemetry') {
 if ($action === 'raw_packets') {
     $filters = [
         'node'        => $_GET['node'] ?? null,
+        'bot_id'      => isset($_GET['bot_id']) && trim((string)$_GET['bot_id']) !== '' ? trim((string)$_GET['bot_id']) : null,
         'direction'   => $_GET['direction'] ?? null,
         'status'      => $_GET['status'] ?? null,
         'packet_type' => isset($_GET['packet_type']) && $_GET['packet_type'] !== '' ? $_GET['packet_type'] : null,
@@ -1038,12 +1039,14 @@ if ($action === 'api_logs') {
     $sortDir = isset($_GET['sort_dir']) && trim($_GET['sort_dir']) !== '' ? trim($_GET['sort_dir']) : 'DESC';
 
     try {
-        $result = $repository->getFilteredApiLogs($filters, $limit, $offset, $sortBy, $sortDir);
-        $stats  = $repository->getApiLogStats();
+        $result     = $repository->getFilteredApiLogs($filters, $limit, $offset, $sortBy, $sortDir);
+        $stats      = $repository->getApiLogStats();
+        $blockRules = $repository->getApiBlockRules();
 
         echo json_encode([
             'success'        => true,
             'stats'          => $stats,
+            'block_rules'    => $blockRules,
             'total_filtered' => $result['total_filtered'],
             'limit'          => $limit,
             'offset'         => $offset,
@@ -1075,9 +1078,126 @@ if ($action === 'api_log_detail') {
             exit;
         }
 
+        $activeBlockRule = $repository->findMatchingApiBlockRule(
+            (string)($item['ip_address'] ?? ''),
+            (string)($item['user_agent'] ?? '')
+        );
+
+        echo json_encode([
+            'success'           => true,
+            'item'              => $item,
+            'active_block_rule' => $activeBlockRule,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
+// -----------------------------------------------------------------------------
+// 🚫 AKTYVIŲ API BLOKAVIMO TAISYKLIŲ SĄRAŠAS
+// -----------------------------------------------------------------------------
+if ($action === 'api_block_rules') {
+    try {
+        $rules = $repository->getApiBlockRules();
         echo json_encode([
             'success' => true,
-            'item'    => $item,
+            'count'   => count($rules),
+            'rules'   => $rules,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
+// -----------------------------------------------------------------------------
+// 🚫 UŽBLOKUOTI API KLIENTĄ PAGAL IP IR USER-AGENT (grąžins tuščią 404)
+// -----------------------------------------------------------------------------
+if ($action === 'block_api_client') {
+    if ($method !== 'POST') {
+        http_response_code(405);
+        echo json_encode(['success' => false, 'error' => 'Metodas nepalaikomas']);
+        exit;
+    }
+
+    $rawInput = file_get_contents('php://input');
+    $data = json_decode($rawInput, true) ?: $_POST;
+
+    $ipAddress      = isset($data['ip_address']) ? trim((string)$data['ip_address']) : '';
+    $userAgent      = isset($data['user_agent']) ? (string)$data['user_agent'] : '';
+    $matchUserAgent = !array_key_exists('match_user_agent', $data) ? true : (bool)$data['match_user_agent'];
+    $clientType     = isset($data['client_type']) && trim((string)$data['client_type']) !== '' ? trim((string)$data['client_type']) : null;
+    $reason         = isset($data['reason']) && trim((string)$data['reason']) !== '' ? trim((string)$data['reason']) : null;
+
+    if ($ipAddress === '') {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Nenurodytas IP adresas blokavimui']);
+        exit;
+    }
+
+    try {
+        $rule  = $repository->addApiBlockRule($ipAddress, $userAgent, $matchUserAgent, $clientType, $reason);
+        $rules = $repository->getApiBlockRules();
+        $msg = !empty($rule['already_exists'])
+            ? "Šis IP ({$ipAddress}) ir klientas jau yra užblokuotas."
+            : "Klientas ({$ipAddress}) užblokuotas! Jam bus grąžinamas tuščias 404 atsakymas.";
+
+        echo json_encode([
+            'success' => true,
+            'rule'    => $rule,
+            'rules'   => $rules,
+            'message' => $msg,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    } catch (\InvalidArgumentException $e) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
+// -----------------------------------------------------------------------------
+// 🔓 ATBLOKUOTI API KLIENTĄ (pagal taisyklės ID arba IP + User-Agent)
+// -----------------------------------------------------------------------------
+if ($action === 'unblock_api_client') {
+    if ($method !== 'POST') {
+        http_response_code(405);
+        echo json_encode(['success' => false, 'error' => 'Metodas nepalaikomas']);
+        exit;
+    }
+
+    $rawInput = file_get_contents('php://input');
+    $data = json_decode($rawInput, true) ?: $_POST;
+
+    $ruleId    = isset($data['id']) ? (int)$data['id'] : 0;
+    $ipAddress = isset($data['ip_address']) ? trim((string)$data['ip_address']) : '';
+    $userAgent = isset($data['user_agent']) ? (string)$data['user_agent'] : '';
+
+    try {
+        $removed = 0;
+        if ($ruleId > 0) {
+            $removed = $repository->deleteApiBlockRule($ruleId) ? 1 : 0;
+        } elseif ($ipAddress !== '') {
+            $removed = $repository->unblockApiClient($ipAddress, $userAgent);
+        } else {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Nenurodytas taisyklės ID arba IP adresas']);
+            exit;
+        }
+
+        $rules = $repository->getApiBlockRules();
+        echo json_encode([
+            'success' => true,
+            'removed' => $removed,
+            'rules'   => $rules,
+            'message' => $removed > 0
+                ? 'Klientas sėkmingai atblokuotas!'
+                : 'Atitinkančios blokavimo taisyklės nerasta.',
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
     } catch (\Throwable $e) {
         http_response_code(500);

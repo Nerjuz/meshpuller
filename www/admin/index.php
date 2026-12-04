@@ -1458,6 +1458,10 @@ $isLoggedIn = isAdminLoggedIn();
                             <input type="text" id="rawSearchInput" class="form-control" placeholder="Ieškoti hex, varde ar klaidoje..." oninput="updateAdminClearBtn('rawSearchInput'); onRawSearchInput();" onkeydown="if(event.key==='Enter') onRawSearchEnter()">
                             <button type="button" class="input-clear-btn" id="rawSearchInputClearBtn" onclick="clearRawNodeFilter()" title="Išvalyti paiešką">✕</button>
                         </div>
+
+                        <select id="rawBotFilter" class="form-control" style="width: 170px;" onchange="onRawFilterChange()">
+                            <option value="">Visi botai</option>
+                        </select>
                         
                         <select id="rawStatusFilter" class="form-control" style="width: 170px;" onchange="onRawFilterChange()">
                             <option value="">Visos būsenos</option>
@@ -1579,6 +1583,10 @@ $isLoggedIn = isAdminLoggedIn();
                         <div class="val" id="apiLogStatErrors">-</div>
                         <div class="lbl">⚠️ Klaidos (4xx/5xx)</div>
                     </div>
+                    <div class="stat-box red" style="cursor: pointer; border-color: rgba(255, 71, 87, 0.45);" onclick="quickFilterApiLogs('blocked')" title="Filtruoti visas užblokuotas užklausas (grąžintas tuščias 404)">
+                        <div class="val" id="apiLogStatBlocked">-</div>
+                        <div class="lbl">🚫 Užblokuotos (404)</div>
+                    </div>
                 </div>
 
                 <!-- Aktyviausi IP adresai (Top IP greita juosta) -->
@@ -1592,6 +1600,18 @@ $isLoggedIn = isAdminLoggedIn();
                     <div id="apiLogsTopIpsList" style="display: flex; gap: 8px; flex-wrap: wrap;">
                         <span style="font-size: 0.78rem; color: var(--text-dim);">Kraunama...</span>
                     </div>
+                </div>
+
+                <!-- Aktyvios API blokavimo taisyklės (IP + Klientas/User-Agent) -->
+                <div id="apiLogsBlockRulesPanel" class="filter-card" style="display: none; margin-bottom: 14px; padding: 12px 16px; border-color: rgba(255, 71, 87, 0.35); background: rgba(220, 53, 69, 0.05);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+                        <span style="font-size: 0.82rem; font-weight: 700; color: #ff6b81; display: flex; align-items: center; gap: 8px;">
+                            <span>🚫 Aktyvios API blokavimo taisyklės (IP + Klientas → tuščias 404):</span>
+                            <span id="apiLogsBlockRulesCount" class="badge badge-red">0</span>
+                        </span>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="toggleBlockRulesPanel()" style="font-size: 0.7rem; padding: 2px 8px;">Slėpti / Rodyti</button>
+                    </div>
+                    <div id="apiLogsBlockRulesList" style="display: flex; flex-direction: column; gap: 6px;"></div>
                 </div>
 
                 <!-- Paieškos ir filtravimo juosta -->
@@ -1645,8 +1665,10 @@ $isLoggedIn = isAdminLoggedIn();
                             <option value="POST">Tik POST</option>
                         </select>
 
-                        <select id="apiLogsStatusFilter" class="form-control" style="width: 130px;" onchange="onApiLogsFilterChange()">
+                        <select id="apiLogsStatusFilter" class="form-control" style="width: 165px;" onchange="onApiLogsFilterChange()">
                             <option value="all">Visi statusai</option>
+                            <option value="blocked">🚫 Užblokuotos (404)</option>
+                            <option value="not_blocked">✅ Neblokuotos</option>
                             <option value="2xx">✅ 200 OK (2xx)</option>
                             <option value="err">⚠️ Klaidos (4xx/5xx)</option>
                             <option value="4xx">🚫 4xx (400/404)</option>
@@ -2572,6 +2594,7 @@ $isLoggedIn = isAdminLoggedIn();
                     </div>
                 </div>
                 <div class="modal-footer">
+                    <button type="button" class="btn btn-danger" id="btnToggleBlockModalClient" onclick="">🚫 Blokuoti IP + Klientą</button>
                     <button type="button" class="btn btn-secondary" id="btnFilterByModalIp" onclick="">🎯 Filtruoti šį IP</button>
                     <button type="button" class="btn btn-secondary" onclick="closeModal('apiLogModal')">Uždaryti</button>
                 </div>
@@ -3655,6 +3678,20 @@ $isLoggedIn = isAdminLoggedIn();
                 });
                 if (currentVal) apiLogsBotFilter.value = currentVal;
             }
+
+            // 5. RAW paketų filtro dropdown (rawBotFilter)
+            const rawBotFilter = document.getElementById('rawBotFilter');
+            if (rawBotFilter) {
+                const currentVal = rawBotFilter.value;
+                rawBotFilter.innerHTML = '<option value="">Visi botai</option>';
+                allBotsData.forEach(b => {
+                    const opt = document.createElement('option');
+                    opt.value = b.bot_id;
+                    opt.textContent = `${b.bot_id} (${b.name || 'Botas'})`;
+                    rawBotFilter.appendChild(opt);
+                });
+                if (currentVal) rawBotFilter.value = currentVal;
+            }
         }
 
         function renderBotsTable() {
@@ -4123,15 +4160,24 @@ $isLoggedIn = isAdminLoggedIn();
             loadRawPackets(0);
         }
 
+        function filterRawByBot(botId) {
+            const sel = document.getElementById('rawBotFilter');
+            if (sel) {
+                sel.value = (sel.value === botId) ? '' : (botId || '');
+            }
+            onRawFilterChange();
+        }
+
         async function loadRawPackets(page = 0) {
             rawPage = page;
             const search = document.getElementById('rawSearchInput').value.trim();
+            const botId = document.getElementById('rawBotFilter') ? document.getElementById('rawBotFilter').value : '';
             const status = document.getElementById('rawStatusFilter').value;
             const direction = document.getElementById('rawDirectionFilter').value;
             const packetType = document.getElementById('rawTypeFilter') ? document.getElementById('rawTypeFilter').value : '';
             const offset = page * rawLimit;
 
-            const url = `api.php?action=raw_packets&search=${encodeURIComponent(search)}&status=${encodeURIComponent(status)}&direction=${encodeURIComponent(direction)}&packet_type=${encodeURIComponent(packetType)}&limit=${rawLimit}&offset=${offset}&sort_by=${encodeURIComponent(rawSort.col)}&sort_dir=${rawSort.dir}`;
+            const url = `api.php?action=raw_packets&search=${encodeURIComponent(search)}&bot_id=${encodeURIComponent(botId)}&status=${encodeURIComponent(status)}&direction=${encodeURIComponent(direction)}&packet_type=${encodeURIComponent(packetType)}&limit=${rawLimit}&offset=${offset}&sort_by=${encodeURIComponent(rawSort.col)}&sort_dir=${rawSort.dir}`;
             try {
                 const res = await fetch(url);
                 const data = await res.json();
@@ -4251,11 +4297,11 @@ $isLoggedIn = isAdminLoggedIn();
                         <td class="cell-primary" data-label="Paketo ID" style="font-family: var(--font-mono); font-size: 0.76rem;">
                             <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                                 <span style="font-weight: 700; color: #ffffff; cursor: pointer;" onclick="inspectPacket(${p.id})">#${p.id}</span>
-                                <span class="badge badge-purple show-on-mobile-inline" style="font-size:0.7rem;">🤖 ${escapeHtml(p.bot_id || 'KLP')}</span>
+                                <span class="badge badge-purple show-on-mobile-inline" style="font-size:0.7rem; cursor: pointer;" onclick="filterRawByBot('${escapeHtml(p.bot_id || 'KLP')}')" title="Filtruoti RAW paketus pagal botą ${escapeHtml(p.bot_id || 'KLP')}">🤖 ${escapeHtml(p.bot_id || 'KLP')}</span>
                                 <span class="show-on-mobile-inline">${dirBadge}</span>
                             </div>
                         </td>
-                        <td class="hide-on-mobile" data-label="Botas"><span class="badge badge-purple" style="font-size:0.7rem;">🤖 ${escapeHtml(p.bot_id || 'KLP')}</span></td>
+                        <td class="hide-on-mobile" data-label="Botas"><span class="badge badge-purple" style="font-size:0.7rem; cursor: pointer;" onclick="filterRawByBot('${escapeHtml(p.bot_id || 'KLP')}')" title="Filtruoti RAW paketus pagal botą ${escapeHtml(p.bot_id || 'KLP')}">🤖 ${escapeHtml(p.bot_id || 'KLP')}</span></td>
                         <td class="hide-on-mobile" data-label="Kryptis">${dirBadge}</td>
                         <td data-label="Tipas">${typeBadge}</td>
                         <td data-label="Siuntėjas">
@@ -5582,8 +5628,12 @@ $isLoggedIn = isAdminLoggedIn();
         }
 
         // =========================================================================
-        // 🌐 API UŽKLAUSŲ ŽURNALAS (API LOGS)
+        // 🌐 API UŽKLAUSŲ ŽURNALAS (API LOGS) IR BLOKAVIMO TAISYKLĖS
         // =========================================================================
+        let apiLogsRowCache = {};
+        let apiBlockRulesCache = [];
+        let apiBlockRulesCollapsed = false;
+
         const debouncedLoadApiLogs = debounce(() => {
             apiLogsPage = 0;
             updateHistory({ tab: 'apilogs', page: 0 }, 'replace');
@@ -5632,6 +5682,9 @@ $isLoggedIn = isAdminLoggedIn();
             if (type === 'all') {
                 resetApiLogsFilters();
                 return;
+            } else if (type === 'blocked') {
+                if (ctSelect) ctSelect.value = 'all';
+                if (stSelect) stSelect.value = 'blocked';
             } else if (type === 'errors') {
                 if (ctSelect) ctSelect.value = 'all';
                 if (stSelect) stSelect.value = 'err';
@@ -5658,6 +5711,172 @@ $isLoggedIn = isAdminLoggedIn();
             const list = document.getElementById('apiLogsTopIpsList');
             if (!list) return;
             list.style.display = (list.style.display === 'none') ? 'flex' : 'none';
+        }
+
+        function toggleBlockRulesPanel() {
+            const list = document.getElementById('apiLogsBlockRulesList');
+            if (!list) return;
+            apiBlockRulesCollapsed = (list.style.display !== 'none');
+            list.style.display = apiBlockRulesCollapsed ? 'none' : 'flex';
+        }
+
+        function findMatchingCachedBlockRule(ipAddress, userAgent) {
+            const ip = (ipAddress || '').trim();
+            if (!ip) return null;
+            const ua = (userAgent || '').trim().substring(0, 512);
+            for (const rule of apiBlockRulesCache) {
+                if ((rule.ip_address || '').trim() !== ip) continue;
+                if (!rule.match_user_agent) return rule;
+                if (((rule.user_agent || '').trim()) === ua) return rule;
+            }
+            return null;
+        }
+
+        function renderApiBlockRulesPanel(rules) {
+            apiBlockRulesCache = Array.isArray(rules) ? rules : [];
+            const panel = document.getElementById('apiLogsBlockRulesPanel');
+            const list = document.getElementById('apiLogsBlockRulesList');
+            const countBadge = document.getElementById('apiLogsBlockRulesCount');
+            if (!panel || !list) return;
+
+            if (countBadge) countBadge.innerText = apiBlockRulesCache.length;
+
+            if (apiBlockRulesCache.length === 0) {
+                panel.style.display = 'none';
+                list.innerHTML = '';
+                return;
+            }
+
+            panel.style.display = 'block';
+            list.style.display = apiBlockRulesCollapsed ? 'none' : 'flex';
+
+            list.innerHTML = apiBlockRulesCache.map(rule => {
+                const ip = rule.ip_address || '-';
+                const uaDisplay = rule.match_user_agent
+                    ? (rule.user_agent ? escapeHtml(rule.user_agent) : '<span style="color: var(--text-dim); font-style: italic;">(tuščias User-Agent)</span>')
+                    : '<span style="color: #ffa502; font-style: italic;">(visi User-Agent šiam IP)</span>';
+                const hits = parseInt(rule.hit_count || 0, 10);
+                const lastHit = rule.last_hit_at ? `Pask. blokuota: ${formatVilniusDate(rule.last_hit_at)}` : 'Dar nebuvo užklausų po blokavimo';
+
+                return `
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 71, 87, 0.28); border-radius: var(--radius-sm);">
+                        <div style="display: flex; flex-direction: column; gap: 3px; min-width: 240px; flex: 1;">
+                            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                <span
+                                    onclick="filterApiLogsByIp('${escapeHtml(ip)}')"
+                                    style="font-family: var(--font-mono); font-size: 0.8rem; font-weight: 700; color: var(--accent-cyan); cursor: pointer; text-decoration: underline dotted;"
+                                    title="Filtruoti šio IP užklausas">
+                                    🌍 ${escapeHtml(ip)}
+                                </span>
+                                ${rule.client_type ? getClientTypeBadge(rule.client_type, null) : ''}
+                                <span class="badge badge-red" style="font-size: 0.68rem;">🚫 ${hits} blokuota</span>
+                                <span style="font-size: 0.7rem; color: var(--text-dim);">${lastHit}</span>
+                            </div>
+                            <div style="font-family: var(--font-mono); font-size: 0.71rem; color: var(--text-secondary); word-break: break-all;">
+                                <span style="color: var(--text-muted);">Klientas / UA:</span> ${uaDisplay}
+                            </div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="filterApiLogsByIp('${escapeHtml(ip)}')" title="Rodyti šio IP užklausas">🎯</button>
+                            <button type="button" class="btn btn-success btn-sm" onclick="unblockApiRuleById(${rule.id})" title="Atblokuoti šį IP + Klientą">
+                                <span>🔓 Atblokuoti</span>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        async function blockApiClient(ipAddress, userAgent, clientType = null, fromModal = false) {
+            const ip = (ipAddress || '').trim();
+            const ua = (userAgent || '').trim();
+            if (!ip) {
+                alert('Negalima užblokuoti: trūksta IP adreso.');
+                return;
+            }
+
+            const uaLabel = ua !== '' ? ua : '(tuščias User-Agent)';
+            const confirmMsg =
+                `Ar tikrai norite UŽBLOKUOTI šį API klientą?\n\n` +
+                `• IP adresas: ${ip}\n` +
+                `• Klientas / User-Agent: ${uaLabel}\n\n` +
+                `Atitinkančioms užklausoms bus grąžinamas tuščias atsakymas su HTTP 404 kodu, o užklausos toliau bus registruojamos žurnale su žyma „BLOKUOTAS“.`;
+
+            if (!confirm(confirmMsg)) return;
+
+            try {
+                const res = await fetch('api.php?action=block_api_client', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        ip_address: ip,
+                        user_agent: ua,
+                        match_user_agent: true,
+                        client_type: clientType || null
+                    })
+                });
+                const data = await res.json();
+                if (!data.success) {
+                    throw new Error(data.error || 'Nepavyko užblokuoti kliento');
+                }
+                showToast(data.message || `Užblokuotas ${ip}`, 'success');
+                if (fromModal) {
+                    closeModal('apiLogModal', false);
+                }
+                await loadApiLogs(apiLogsPage);
+            } catch (err) {
+                alert('Klaida blokuojant API klientą: ' + err.message);
+            }
+        }
+
+        async function unblockApiClient(ipAddress, userAgent, ruleId = null, fromModal = false) {
+            const ip = (ipAddress || '').trim();
+            const ua = (userAgent || '').trim();
+            const uaLabel = ua !== '' ? ua : '(tuščias User-Agent)';
+
+            const confirmMsg =
+                `Ar tikrai norite ATBLOKUOTI šį API klientą?\n\n` +
+                `• IP adresas: ${ip || ('Taisyklė #' + ruleId)}\n` +
+                (ip ? `• Klientas / User-Agent: ${uaLabel}\n` : '');
+            if (!confirm(confirmMsg)) return;
+
+            try {
+                const payload = ruleId ? { id: ruleId } : { ip_address: ip, user_agent: ua };
+                const res = await fetch('api.php?action=unblock_api_client', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (!data.success) {
+                    throw new Error(data.error || 'Nepavyko atblokuoti kliento');
+                }
+                showToast(data.message || 'Klientas atblokuotas!', 'success');
+                if (fromModal) {
+                    closeModal('apiLogModal', false);
+                }
+                await loadApiLogs(apiLogsPage);
+            } catch (err) {
+                alert('Klaida atblokuojant API klientą: ' + err.message);
+            }
+        }
+
+        function unblockApiRuleById(ruleId) {
+            const rule = apiBlockRulesCache.find(r => Number(r.id) === Number(ruleId));
+            unblockApiClient(rule ? rule.ip_address : '', rule ? rule.user_agent : '', ruleId, false);
+        }
+
+        function blockFromApiLogRow(rowId) {
+            const row = apiLogsRowCache[rowId];
+            if (!row) return;
+            blockApiClient(row.ip_address || '', row.user_agent || '', row.client_type || null, false);
+        }
+
+        function unblockFromApiLogRow(rowId) {
+            const row = apiLogsRowCache[rowId];
+            if (!row) return;
+            const rule = findMatchingCachedBlockRule(row.ip_address, row.user_agent);
+            unblockApiClient(row.ip_address || '', row.user_agent || '', rule ? rule.id : null, false);
         }
 
         function changeApiLogsPage(delta) {
@@ -5718,6 +5937,9 @@ $isLoggedIn = isAdminLoggedIn();
                     throw new Error(data.error || 'Nepavyko užkrauti API užklausų');
                 }
 
+                // Atnaujiname aktyvias blokavimo taisykles prieš atvaizduojant lentelę
+                renderApiBlockRulesPanel(data.block_rules || []);
+
                 // Atnaujiname statistiką
                 const st = data.stats || {};
                 if (document.getElementById('apiLogStatTotal')) document.getElementById('apiLogStatTotal').innerText = st.total ?? 0;
@@ -5726,6 +5948,7 @@ $isLoggedIn = isAdminLoggedIn();
                 if (document.getElementById('apiLogStatBrowser')) document.getElementById('apiLogStatBrowser').innerText = st.browser_count ?? 0;
                 if (document.getElementById('apiLogStatBotsScripts')) document.getElementById('apiLogStatBotsScripts').innerText = st.bot_script_count ?? 0;
                 if (document.getElementById('apiLogStatErrors')) document.getElementById('apiLogStatErrors').innerText = st.error_count ?? 0;
+                if (document.getElementById('apiLogStatBlocked')) document.getElementById('apiLogStatBlocked').innerText = st.blocked_count ?? 0;
 
                 // Atnaujiname Top IP juostą
                 const topIpsList = document.getElementById('apiLogsTopIpsList');
@@ -5739,6 +5962,7 @@ $isLoggedIn = isAdminLoggedIn();
                             const ipAddr = item.ip_address || 'Nežinomas';
                             const isSelected = activeIpFilter && activeIpFilter === ipAddr;
                             const ct = item.main_client_type || 'Unknown';
+                            const hasBlockRule = apiBlockRulesCache.some(r => (r.ip_address || '').trim() === ipAddr);
                             let icon = '🌐';
                             if (ct === 'ESP32') icon = '🤖';
                             else if (ct === 'Browser') icon = '🖥️';
@@ -5749,9 +5973,9 @@ $isLoggedIn = isAdminLoggedIn();
                                 <button type="button"
                                     onclick="filterApiLogsByIp('${escapeHtml(isSelected ? '' : ipAddr)}')"
                                     class="btn btn-sm ${isSelected ? '' : 'btn-secondary'}"
-                                    style="font-family: var(--font-mono); font-size: 0.74rem; padding: 3px 9px;"
+                                    style="font-family: var(--font-mono); font-size: 0.74rem; padding: 3px 9px; ${hasBlockRule ? 'border-color: rgba(255, 71, 87, 0.55);' : ''}"
                                     title="Paskutinis UA: ${escapeHtml(item.sample_ua || 'nėra')} | Matytas: ${formatVilniusDate(item.last_seen_at)}">
-                                    <span>${icon} ${escapeHtml(ipAddr)}</span>
+                                    <span>${hasBlockRule ? '🚫 ' : ''}${icon} ${escapeHtml(ipAddr)}</span>
                                     <span class="badge ${ct === 'ESP32' ? 'badge-green' : (ct === 'Browser' ? 'badge-blue' : 'badge-amber')}" style="font-size: 0.66rem; padding: 1px 5px; margin-left: 4px;">${item.req_count}</span>
                                     ${item.last_bot_id ? `<span class="badge badge-purple" style="font-size: 0.64rem; padding: 1px 4px;">${escapeHtml(item.last_bot_id)}</span>` : ''}
                                 </button>
@@ -5787,16 +6011,29 @@ $isLoggedIn = isAdminLoggedIn();
             const tbody = document.getElementById('apiLogsTableBody');
             if (!tbody) return;
 
+            apiLogsRowCache = {};
+
             if (!items || items.length === 0) {
                 tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 28px; color: var(--text-muted);">Pagal pasirinktus filtrus API užklausų nerasta.</td></tr>`;
                 return;
             }
 
             tbody.innerHTML = items.map(row => {
+                apiLogsRowCache[row.id] = row;
+
                 const statusCode = parseInt(row.status_code || 200, 10);
-                let statusBadgeClass = 'badge-green';
-                if (statusCode >= 500) statusBadgeClass = 'badge-red';
-                else if (statusCode >= 400) statusBadgeClass = 'badge-amber';
+                const isRowBlocked = !!row.is_blocked;
+                const activeRule = findMatchingCachedBlockRule(row.ip_address, row.user_agent);
+
+                let statusBadgeHtml = '';
+                if (isRowBlocked) {
+                    statusBadgeHtml = `<span class="badge badge-red" title="Užklausa užblokuota (grąžintas tuščias HTTP 404 atsakymas)">🚫 BLOKUOTAS ${statusCode}</span>`;
+                } else {
+                    let statusBadgeClass = 'badge-green';
+                    if (statusCode >= 500) statusBadgeClass = 'badge-red';
+                    else if (statusCode >= 400) statusBadgeClass = 'badge-amber';
+                    statusBadgeHtml = `<span class="badge ${statusBadgeClass}">${statusCode}</span>`;
+                }
 
                 const methodBadgeClass = row.method === 'POST' ? 'badge-purple' : 'badge-cyan';
                 const uaText = row.user_agent ? escapeHtml(row.user_agent) : '<span style="color: var(--text-dim); font-style: italic;">(nėra User-Agent)</span>';
@@ -5811,9 +6048,21 @@ $isLoggedIn = isAdminLoggedIn();
                 const reqShort = reqPreview.length > 75 ? reqPreview.substring(0, 75) + '…' : reqPreview;
 
                 const isSuspicious = ['Crawler/Bot', 'CLI/Script', 'Empty-UA'].includes(row.client_type);
+                let rowStyle = '';
+                if (isRowBlocked) {
+                    rowStyle = 'background: rgba(220, 53, 69, 0.14); border-left: 3px solid var(--accent-red);';
+                } else if (statusCode >= 400) {
+                    rowStyle = 'background: rgba(220, 53, 69, 0.06);';
+                } else if (isSuspicious) {
+                    rowStyle = 'background: rgba(255, 193, 7, 0.04);';
+                }
+
+                const blockBtnHtml = activeRule
+                    ? `<button type="button" class="btn btn-success btn-icon" onclick="unblockFromApiLogRow(${row.id})" title="Šis IP + Klientas užblokuotas. Paspauskite, kad atblokuotumėte (🔓)">🔓</button>`
+                    : `<button type="button" class="btn btn-danger btn-icon" onclick="blockFromApiLogRow(${row.id})" title="Blokuoti šį IP + Klientą (grąžins tuščią 404) (🚫)">🚫</button>`;
 
                 return `
-                    <tr style="${statusCode >= 400 ? 'background: rgba(220, 53, 69, 0.06);' : (isSuspicious ? 'background: rgba(255, 193, 7, 0.04);' : '')}">
+                    <tr style="${rowStyle}">
                         <td data-label="Užklausos ID" style="font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-muted);">#${row.id}</td>
                         <td data-label="Laikas (LT)" style="font-family: var(--font-mono); font-size: 0.74rem; white-space: nowrap;">
                             ${formatVilniusDate(row.created_at)}
@@ -5829,6 +6078,7 @@ $isLoggedIn = isAdminLoggedIn();
                         <td data-label="Klientas" style="max-width: 280px;">
                             <div style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 3px;">
                                 ${getClientTypeBadge(row.client_type, row.bot_id)}
+                                ${activeRule ? `<span class="badge badge-red" style="font-size: 0.64rem;" title="Šis IP + User-Agent šiuo metu įtrauktas į blokavimo sąrašą">⛔ Blokuojamas</span>` : ''}
                             </div>
                             <div style="font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-secondary); word-break: break-all;" title="${escapeHtml(row.user_agent || '')}">
                                 ${uaShort}
@@ -5844,7 +6094,7 @@ $isLoggedIn = isAdminLoggedIn();
                             </div>
                         </td>
                         <td data-label="Statusas / Trukmė" style="white-space: nowrap;">
-                            <span class="badge ${statusBadgeClass}">${statusCode}</span>
+                            ${statusBadgeHtml}
                             <span style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); margin-left: 4px;">
                                 ${row.duration_ms !== null && row.duration_ms !== undefined ? row.duration_ms + ' ms' : ''}
                             </span>
@@ -5854,12 +6104,13 @@ $isLoggedIn = isAdminLoggedIn();
                         </td>
                         <td data-label="Atsakymas" style="max-width: 310px;">
                             ${reqShort ? `<div style="font-family: var(--font-mono); font-size: 0.68rem; color: #c084fc; margin-bottom: 2px;" title="POST Body">📥 ${reqShort}</div>` : ''}
-                            <div style="font-family: var(--font-mono); font-size: 0.71rem; color: var(--text-secondary); word-break: break-all; cursor: pointer;" onclick="inspectApiLog(${row.id})" title="Paspauskite, kad peržiūrėtumėte pilną JSON atsakymą">
+                            <div style="font-family: var(--font-mono); font-size: 0.71rem; color: var(--text-secondary); word-break: break-all; cursor: pointer;" onclick="inspectApiLog(${row.id})" title="Paspauskite, kad peržiūrėtumėte detalią informaciją">
                                 📤 ${respShort || '<span style="color:var(--text-dim);">(tuščia)</span>'}
                             </div>
                         </td>
                         <td class="cell-actions" style="text-align: right; white-space: nowrap;">
                             <div class="action-btn-group">
+                                ${blockBtnHtml}
                                 <button type="button" class="btn btn-secondary btn-icon" onclick="filterApiLogsByIp('${escapeHtml(row.ip_address || '')}')" title="Filtruoti visas užklausas iš šio IP (${escapeHtml(row.ip_address || '')}) (🎯)">🎯</button>
                                 <button type="button" class="btn btn-secondary btn-icon" onclick="inspectApiLog(${row.id})" title="Peržiūrėti pilną API užklausos ir atsakymo informaciją (🔍)">🔍</button>
                             </div>
@@ -5888,15 +6139,19 @@ $isLoggedIn = isAdminLoggedIn();
                 }
 
                 const item = data.item;
+                const activeRule = data.active_block_rule || findMatchingCachedBlockRule(item.ip_address, item.user_agent);
+                const isBlockedReq = !!item.is_blocked;
+
                 document.getElementById('apiLogModalTitle').innerText = `🌐 API Užklausa #${item.id} (${item.method} ${item.endpoint})`;
 
                 const statusCode = parseInt(item.status_code || 200, 10);
-                const statusBadgeClass = statusCode >= 500 ? 'badge-red' : (statusCode >= 400 ? 'badge-amber' : 'badge-green');
+                const statusBadgeClass = isBlockedReq ? 'badge-red' : (statusCode >= 500 ? 'badge-red' : (statusCode >= 400 ? 'badge-amber' : 'badge-green'));
 
                 document.getElementById('apiLogMetaRow').innerHTML = `
                     <span class="badge badge-cyan" style="font-family: var(--font-mono);">🌍 IP: ${escapeHtml(item.ip_address || '-')}</span>
                     ${getClientTypeBadge(item.client_type, item.bot_id)}
-                    <span class="badge ${statusBadgeClass}">HTTP ${statusCode}</span>
+                    ${isBlockedReq ? `<span class="badge badge-red">🚫 UŽBLOKUOTA (tuščias 404)</span>` : `<span class="badge ${statusBadgeClass}">HTTP ${statusCode}</span>`}
+                    ${activeRule ? `<span class="badge badge-red">⛔ Taisyklė #${activeRule.id} aktyvi</span>` : ''}
                     <span class="badge badge-gray">⏱️ ${item.duration_ms ?? 0} ms</span>
                     <span class="badge badge-gray">📦 ${formatBytes(item.response_size)}</span>
                     <span class="badge badge-gray">🕒 ${formatVilniusDate(item.created_at)}</span>
@@ -5919,6 +6174,19 @@ $isLoggedIn = isAdminLoggedIn();
                 const btnIp = document.getElementById('btnFilterByModalIp');
                 if (btnIp) {
                     btnIp.onclick = () => filterApiLogsByIp(item.ip_address || '');
+                }
+
+                const btnBlock = document.getElementById('btnToggleBlockModalClient');
+                if (btnBlock) {
+                    if (activeRule) {
+                        btnBlock.className = 'btn btn-success';
+                        btnBlock.innerText = '🔓 Atblokuoti IP + Klientą';
+                        btnBlock.onclick = () => unblockApiClient(item.ip_address || '', item.user_agent || '', activeRule.id, true);
+                    } else {
+                        btnBlock.className = 'btn btn-danger';
+                        btnBlock.innerText = '🚫 Blokuoti IP + Klientą';
+                        btnBlock.onclick = () => blockApiClient(item.ip_address || '', item.user_agent || '', item.client_type || null, true);
+                    }
                 }
 
                 openModal('apiLogModal');
