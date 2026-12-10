@@ -66,4 +66,9 @@ interface BotRepositoryInterface
         ?float $overrideLon = null,
         bool $dryRun = false
     ): array;
+
+    /**
+     * Grąžina visus kartotuvus su galiojančiomis GPS koordinatėmis boto aprėpties žemėlapiui
+     */
+    public function getRepeatersForBotMap(): array;
 }

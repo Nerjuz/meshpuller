@@ -557,6 +557,11 @@ class RawPacketRepository implements
         return $this->botRepo->assignRepeatersByDistance($botId, $radiusKm, $overrideLat, $overrideLon, $dryRun);
     }
 
+    public function getRepeatersForBotMap(): array
+    {
+        return $this->botRepo->getRepeatersForBotMap();
+    }
+
     // =========================================================================
     // 🌐 API LOG REPOSITORY
     // =========================================================================

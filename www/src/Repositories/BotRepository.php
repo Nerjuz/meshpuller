@@ -565,4 +565,69 @@ SQL;
             'items'                  => $matchedItems,
         ];
     }
+
+    /**
+     * Grąžina visus kartotuvus su galiojančiomis GPS koordinatėmis boto aprėpties žemėlapio modalui
+     */
+    public function getRepeatersForBotMap(): array
+    {
+        $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $repCond = ($driver === 'pgsql') ? 'is_repeater = true' : 'is_repeater = 1';
+        $updCol = ($driver === 'pgsql') ? '"update"' : '`update`';
+
+        try {
+            $stmt = $this->pdo->query("
+                SELECT
+                    id,
+                    public_key,
+                    node_id,
+                    node_name,
+                    bot_id,
+                    is_bot_locked,
+                    {$updCol} AS is_monitored,
+                    latitude,
+                    longitude,
+                    telemetry_updated_at,
+                    last_seen_at
+                FROM nodes
+                WHERE {$repCond}
+                  AND latitude IS NOT NULL
+                  AND longitude IS NOT NULL
+                ORDER BY node_name ASC, id ASC
+            ");
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+            $out = [];
+            foreach ($rows as $r) {
+                $lat = (float)$r['latitude'];
+                $lon = (float)$r['longitude'];
+                if (abs($lat) < 0.0001 && abs($lon) < 0.0001) {
+                    continue;
+                }
+                $pubKey = (string)($r['public_key'] ?? '');
+                $nodeId = strtoupper(trim((string)($r['node_id'] ?? '')));
+                if ($nodeId === '' && strlen($pubKey) >= 4) {
+                    $nodeId = strtoupper(substr($pubKey, 0, 4));
+                }
+                $code2b = strlen($pubKey) >= 4 ? strtoupper(substr($pubKey, 0, 4)) : strtoupper(substr($nodeId, 0, 4));
+
+                $out[] = [
+                    'id'                   => (int)$r['id'],
+                    'public_key'           => $pubKey,
+                    'node_id'              => $nodeId,
+                    'code_2b'              => $code2b,
+                    'node_name'            => (string)($r['node_name'] ?? $nodeId ?? ('#' . $r['id'])),
+                    'bot_id'               => strtoupper(trim((string)($r['bot_id'] ?? ''))),
+                    'is_bot_locked'        => !empty($r['is_bot_locked']) && $r['is_bot_locked'] !== 'f',
+                    'is_monitored'         => !empty($r['is_monitored']) && $r['is_monitored'] !== 'f',
+                    'latitude'             => $lat,
+                    'longitude'            => $lon,
+                    'telemetry_updated_at' => $r['telemetry_updated_at'] ?: null,
+                    'last_seen_at'         => $r['last_seen_at'] ?: null,
+                ];
+            }
+            return $out;
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
 }

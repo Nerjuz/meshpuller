@@ -654,6 +654,23 @@ if ($action === 'assign_bot_repeaters_by_distance') {
     exit;
 }
 
+// Boto aprėpties žemėlapio duomenys (visi botai + visi kartotuvai su koordinatėmis ir telemetrijos laiku)
+if ($action === 'bot_map_data') {
+    try {
+        $bots = $repository->getAllBots();
+        $repeaters = $repository->getRepeatersForBotMap();
+        echo json_encode([
+            'success'   => true,
+            'bots'      => $bots,
+            'repeaters' => $repeaters,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
 // Telemetrijos įrašų sąrašas su filtrais
 if ($action === 'telemetry') {
     $filters = [

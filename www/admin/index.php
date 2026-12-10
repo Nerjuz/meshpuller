@@ -28,6 +28,8 @@ $isLoggedIn = isAdminLoggedIn();
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     
     <style>
         :root {
@@ -717,6 +719,95 @@ $isLoggedIn = isAdminLoggedIn();
             display: flex;
             justify-content: flex-end;
             gap: 10px;
+            flex-shrink: 0;
+        }
+
+        .modal-xl {
+            max-width: 1140px;
+            width: 96vw;
+            max-height: 92vh;
+        }
+
+        /* Boto aprėpties žemėlapis (Leaflet tamsi tema) */
+        .dark-map-tiles {
+            filter: invert(100%) hue-rotate(180deg) brightness(88%) contrast(92%);
+        }
+
+        #botMapContainer {
+            width: 100%;
+            height: 56vh;
+            min-height: 360px;
+            background: #141414;
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            overflow: hidden;
+            position: relative;
+        }
+
+        #botMapContainer .leaflet-popup-content-wrapper {
+            background: #1f242d;
+            color: #f1f5f9;
+            border: 1px solid #3b4454;
+            border-radius: 8px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+        }
+
+        #botMapContainer .leaflet-popup-tip {
+            background: #1f242d;
+            border: 1px solid #3b4454;
+        }
+
+        #botMapContainer .leaflet-popup-close-button {
+            color: #94a3b8;
+        }
+
+        #botMapContainer .leaflet-popup-close-button:hover {
+            color: #ffffff;
+        }
+
+        .bot-map-pin {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            padding: 3px 8px;
+            border-radius: 999px;
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            font-weight: 700;
+            color: #0b1120;
+            border: 2px solid #ffffff;
+            box-shadow: 0 0 14px rgba(0, 210, 255, 0.75), 0 2px 8px rgba(0, 0, 0, 0.65);
+            white-space: nowrap;
+            transform: translate(-50%, -50%);
+        }
+
+        .bot-map-pin.other-bot {
+            font-size: 0.65rem;
+            padding: 2px 6px;
+            opacity: 0.88;
+            border-width: 1.5px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+        }
+
+        .bot-map-legend-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--border-color);
+            font-size: 0.73rem;
+            font-family: var(--font-mono);
+            color: var(--text-secondary);
+        }
+
+        .bot-map-legend-dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            display: inline-block;
             flex-shrink: 0;
         }
 
@@ -2489,9 +2580,14 @@ $isLoggedIn = isAdminLoggedIn();
                                     <div style="font-size: 0.84rem; font-weight: 600; color: #ffffff;">📍 Kartotuvų (R) priskyrimas pagal atstumą</div>
                                     <div style="font-size: 0.71rem; color: var(--text-dim); margin-top: 2px;">Priskiria šiam botui visus kartotuvus, patenkančius į nurodytą spindulį (km). Mazgai su <code>🔒 Užrakinti boto priskyrimą</code> nekeičiami.</div>
                                 </div>
-                                <button type="button" class="btn btn-secondary btn-sm" id="btnToggleBotDistancePanel" onclick="toggleBotDistanceAssignPanel()" style="white-space: nowrap;">
-                                    <span>📍 Priskirti pagal atstumą</span>
-                                </button>
+                                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="openBotMapFromEditModal()" style="white-space: nowrap;" title="Atidaryti interaktyvų žemėlapį su spindulio ratu">
+                                        <span>🗺️ Žemėlapis</span>
+                                    </button>
+                                    <button type="button" class="btn btn-secondary btn-sm" id="btnToggleBotDistancePanel" onclick="toggleBotDistanceAssignPanel()" style="white-space: nowrap;">
+                                        <span>📍 Priskirti pagal atstumą</span>
+                                    </button>
+                                </div>
                             </div>
 
                             <div id="editBotDistancePanel" style="display: none; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
@@ -2528,6 +2624,60 @@ $isLoggedIn = isAdminLoggedIn();
                         <button type="submit" class="btn">Išsaugoti Botą</button>
                     </div>
                 </form>
+            </div>
+        </div>
+
+        <!-- MODALAS: BOTO APRĖPTIES ŽEMĖLAPIS IR PRISKYRIMAS PAGAL ATSTUMĄ -->
+        <div class="modal-overlay" id="botMapModal">
+            <div class="modal-card modal-xl">
+                <div class="modal-header">
+                    <h3 id="botMapModalTitle">🗺️ Boto aprėpties žemėlapis</h3>
+                    <button class="modal-close" onclick="closeModal('botMapModal')">&times;</button>
+                </div>
+                <div class="modal-body" style="gap: 10px; padding: 14px 18px;">
+                    <!-- Valdymo juosta: atstumas, slankiklis, priskyrimo mygtukas ir kitų botų jungiklis -->
+                    <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: var(--radius-md);">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <label for="botMapRadiusInput" style="font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin: 0; white-space: nowrap;">📏 Spindulys (km):</label>
+                            <input type="number" id="botMapRadiusInput" class="form-control" min="0" max="500" step="any" value="0" oninput="onBotMapRadiusChange(this.value)" style="width: 88px; font-family: var(--font-mono); font-weight: 700; text-align: center;">
+                            <input type="range" id="botMapRadiusSlider" min="0" max="200" step="1" value="0" oninput="onBotMapRadiusChange(this.value)" style="width: 140px; accent-color: var(--accent-cyan); cursor: pointer;">
+                            <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" onclick="setBotMapRadius(0)">0</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" onclick="setBotMapRadius(15)">15</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" onclick="setBotMapRadius(30)">30</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" onclick="setBotMapRadius(50)">50</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" onclick="setBotMapRadius(80)">80</button>
+                                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" onclick="setBotMapRadius(100)">100 km</button>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 0.8rem; color: var(--text-main); margin: 0; padding: 5px 10px; background: rgba(255,255,255,0.04); border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
+                                <input type="checkbox" id="botMapShowOtherBots" onchange="renderBotMapOverlay()" style="width: 16px; height: 16px; accent-color: var(--accent-cyan);">
+                                <span>👁️ Rodyti kitų botų kartotuvus</span>
+                            </label>
+                            <button type="button" class="btn btn-success btn-sm" id="btnBotMapAssign" onclick="assignFromBotMap()" disabled style="white-space: nowrap; font-weight: 700;">
+                                <span>✅ Priskirti (0)</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Gyva suvestinė ir spalvų legenda -->
+                    <div id="botMapStatsBar" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 0.78rem;"></div>
+
+                    <!-- Žemėlapis -->
+                    <div id="botMapContainer"></div>
+
+                    <!-- Botų spalvų legenda (rodoma kai įjungti kitų botų kartotuvai arba yra keli botai) -->
+                    <div id="botMapLegendBar" style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px;"></div>
+                </div>
+                <div class="modal-footer" style="justify-content: space-between;">
+                    <span id="botMapCoordsFooter" style="font-size: 0.76rem; color: var(--text-muted); font-family: var(--font-mono);"></span>
+                    <div style="display: flex; gap: 8px;">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="fitBotMapToActive()">🎯 Centruoti botą</button>
+                        <button type="button" class="btn btn-secondary" onclick="closeModal('botMapModal')">Uždaryti</button>
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -3850,6 +4000,7 @@ $isLoggedIn = isAdminLoggedIn();
                     <td data-label="Matytas (LT)">${lastSeen}</td>
                     <td class="cell-actions" style="text-align: right; white-space: nowrap;">
                         <div class="action-btn-group">
+                            <button type="button" class="btn btn-secondary btn-icon" onclick="openBotMapModal('${escapeHtml(bot.bot_id)}')" title="Boto žemėlapis ir priskyrimas pagal atstumą (🗺️)">🗺️</button>
                             <button type="button" class="btn btn-secondary btn-icon" onclick="openEditBotModal('${escapeHtml(bot.bot_id)}')" title="Boto nustatymai (⚙️)">⚙️</button>
                             ${isEnabled ? `
                                 <button type="button" class="btn btn-secondary btn-icon" style="color: #ff6b81;" onclick="quickToggleBot('${escapeHtml(bot.bot_id)}', false)" title="Išjungti botą (⏸️)">⏸️</button>
@@ -3865,6 +4016,531 @@ $isLoggedIn = isAdminLoggedIn();
             });
 
             tbody.innerHTML = html;
+        }
+
+        // =========================================================================
+        // 🗺️ BOTO APRĖPTIES ŽEMĖLAPIS (MODALAS SU SPINDULIO RATU IR KARTOTUVAIS)
+        // =========================================================================
+        let botMapInstance = null;
+        let botMapLayerGroup = null;
+        let botMapCircle = null;
+        let botMapActiveBot = null;
+        let botMapAllBots = [];
+        let botMapAllRepeaters = [];
+        let botMapRadiusKm = 0;
+        let botMapColorRegistry = {};
+
+        const BOT_MAP_OTHER_COLORS = [
+            '#f97316', // oranžinė
+            '#a855f7', // violetinė
+            '#ec4899', // rožinė
+            '#eab308', // geltona
+            '#14b8a6', // turkio
+            '#ef4444', // raudona
+            '#6366f1', // indigo
+            '#84cc16', // salotinė
+            '#fb7185', // koralinė
+            '#38bdf8'  // žydra
+        ];
+
+        function botMapHaversineKm(lat1, lon1, lat2, lon2) {
+            const R = 6371.0;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+            return R * c;
+        }
+
+        function buildBotMapColors(activeBotId) {
+            botMapColorRegistry = {};
+            const activeKey = (activeBotId || '').toUpperCase();
+            if (activeKey) {
+                botMapColorRegistry[activeKey] = '#00d2ff'; // Aktyvus botas visada ryškiai žydras (cyan)
+            }
+            const botIds = new Set();
+            botMapAllBots.forEach(b => {
+                if (b.bot_id) botIds.add(String(b.bot_id).toUpperCase());
+            });
+            botMapAllRepeaters.forEach(r => {
+                if (r.bot_id) botIds.add(String(r.bot_id).toUpperCase());
+            });
+            let idx = 0;
+            Array.from(botIds).sort().forEach(id => {
+                if (id === activeKey) return;
+                botMapColorRegistry[id] = BOT_MAP_OTHER_COLORS[idx % BOT_MAP_OTHER_COLORS.length];
+                idx++;
+            });
+        }
+
+        function getBotMapColor(botId) {
+            const key = (botId || '').toUpperCase();
+            if (!key) return '#94a3b8';
+            return botMapColorRegistry[key] || '#94a3b8';
+        }
+
+        function formatBotMapTelemetryAgo(tsStr) {
+            if (!tsStr) return 'Negauta';
+            const rel = (typeof formatRelativeTime === 'function') ? formatRelativeTime(tsStr) : tsStr;
+            return rel || tsStr;
+        }
+
+        function openBotMapFromEditModal() {
+            const botId = (document.getElementById('editBotOriginalId')?.value || activeEditBotId || '').trim();
+            if (!botId) {
+                showToast('Pirmiausia išsaugokite botą!', 'error');
+                return;
+            }
+            closeModal('editBotModal', false);
+            openBotMapModal(botId);
+        }
+
+        async function openBotMapModal(botId) {
+            const cleanId = (botId || '').trim().toUpperCase();
+            if (!cleanId) return;
+
+            if (typeof L === 'undefined') {
+                showToast('Leaflet žemėlapio biblioteka dar neužsikrovė. Pabandykite dar kartą.', 'error');
+                return;
+            }
+
+            const cachedBot = allBotsData.find(b => String(b.bot_id || '').toUpperCase() === cleanId);
+            document.getElementById('botMapModalTitle').innerText = `🗺️ Boto žemėlapis: ${cachedBot ? (cachedBot.name || cachedBot.bot_id) : cleanId} (${cleanId})`;
+
+            // Atstatome spindulį ir mygtuką
+            botMapRadiusKm = 0;
+            const rInput = document.getElementById('botMapRadiusInput');
+            const rSlider = document.getElementById('botMapRadiusSlider');
+            if (rInput) rInput.value = '0';
+            if (rSlider) rSlider.value = '0';
+
+            const statsBar = document.getElementById('botMapStatsBar');
+            if (statsBar) {
+                statsBar.innerHTML = `<span style="color: var(--text-muted);">⏳ Kraunami boto ir kartotuvų duomenys...</span>`;
+            }
+
+            openModal('botMapModal');
+
+            try {
+                await refreshBotMapData(cleanId, true);
+            } catch (err) {
+                console.error('Klaida kraunant boto žemėlapį:', err);
+                if (statsBar) {
+                    statsBar.innerHTML = `<span style="color: var(--accent-red);">❌ ${escapeHtml(err.message)}</span>`;
+                }
+                showToast('Klaida kraunant žemėlapį: ' + err.message, 'error');
+            }
+        }
+
+        async function refreshBotMapData(botId, fitView = false) {
+            const res = await fetch('api.php?action=bot_map_data');
+            const data = await res.json();
+            if (!data.success) {
+                throw new Error(data.error || 'Nepavyko užkrauti žemėlapio duomenų');
+            }
+
+            botMapAllBots = Array.isArray(data.bots) ? data.bots : [];
+            botMapAllRepeaters = Array.isArray(data.repeaters) ? data.repeaters : [];
+            botMapActiveBot = botMapAllBots.find(b => String(b.bot_id || '').toUpperCase() === botId.toUpperCase()) || null;
+
+            if (!botMapActiveBot) {
+                throw new Error(`Botas '${botId}' nerastas.`);
+            }
+
+            const bLat = (botMapActiveBot.latitude !== null && botMapActiveBot.latitude !== '') ? parseFloat(botMapActiveBot.latitude) : null;
+            const bLon = (botMapActiveBot.longitude !== null && botMapActiveBot.longitude !== '') ? parseFloat(botMapActiveBot.longitude) : null;
+            const hasBotCoords = (bLat !== null && bLon !== null && !isNaN(bLat) && !isNaN(bLon) && (Math.abs(bLat) > 0.0001 || Math.abs(bLon) > 0.0001));
+
+            const footerEl = document.getElementById('botMapCoordsFooter');
+            if (footerEl) {
+                footerEl.innerText = hasBotCoords
+                    ? `🤖 ${botMapActiveBot.bot_id} GPS: ${bLat.toFixed(5)}, ${bLon.toFixed(5)}`
+                    : `⚠️ Botui '${botMapActiveBot.bot_id}' nenurodytos GPS koordinatės (nustatykite boto redagavime)`;
+            }
+
+            buildBotMapColors(botMapActiveBot.bot_id);
+            initBotMapInstance(hasBotCoords ? [bLat, bLon] : [55.1694, 23.8813], hasBotCoords ? 9 : 7);
+
+            setTimeout(() => {
+                if (botMapInstance) {
+                    botMapInstance.invalidateSize();
+                    renderBotMapOverlay();
+                    if (fitView) {
+                        fitBotMapToActive();
+                    }
+                }
+            }, 90);
+        }
+
+        function initBotMapInstance(centerLatLng, zoom) {
+            if (!botMapInstance) {
+                botMapInstance = L.map('botMapContainer', {
+                    center: centerLatLng,
+                    zoom: zoom,
+                    preferCanvas: true,
+                    zoomControl: true
+                });
+
+                L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom: 18,
+                    attribution: '&copy; OpenStreetMap',
+                    className: 'dark-map-tiles'
+                }).addTo(botMapInstance);
+
+                botMapLayerGroup = L.layerGroup().addTo(botMapInstance);
+            } else {
+                botMapInstance.setView(centerLatLng, zoom, { animate: false });
+            }
+        }
+
+        function fitBotMapToActive() {
+            if (!botMapInstance || !botMapActiveBot) return;
+            const bLat = parseFloat(botMapActiveBot.latitude);
+            const bLon = parseFloat(botMapActiveBot.longitude);
+            const hasBotCoords = (!isNaN(bLat) && !isNaN(bLon) && (Math.abs(bLat) > 0.0001 || Math.abs(bLon) > 0.0001));
+
+            if (botMapCircle && botMapRadiusKm > 0) {
+                botMapInstance.fitBounds(botMapCircle.getBounds(), { padding: [36, 36], maxZoom: 13 });
+                return;
+            }
+
+            const pts = [];
+            if (hasBotCoords) pts.push([bLat, bLon]);
+            const activeId = String(botMapActiveBot.bot_id || '').toUpperCase();
+            botMapAllRepeaters.forEach(r => {
+                if (String(r.bot_id || '').toUpperCase() === activeId) {
+                    pts.push([r.latitude, r.longitude]);
+                }
+            });
+
+            if (pts.length >= 2) {
+                botMapInstance.fitBounds(L.latLngBounds(pts), { padding: [36, 36], maxZoom: 12 });
+            } else if (hasBotCoords) {
+                botMapInstance.setView([bLat, bLon], 10);
+            } else {
+                botMapInstance.setView([55.1694, 23.8813], 7);
+            }
+        }
+
+        function onBotMapRadiusChange(rawVal) {
+            let v = parseFloat(rawVal);
+            if (isNaN(v) || v < 0) v = 0;
+            if (v > 500) v = 500;
+            botMapRadiusKm = v;
+
+            const rInput = document.getElementById('botMapRadiusInput');
+            const rSlider = document.getElementById('botMapRadiusSlider');
+            if (rInput && document.activeElement !== rInput) {
+                rInput.value = String(v);
+            }
+            if (rSlider && document.activeElement !== rSlider) {
+                rSlider.value = String(Math.min(200, Math.round(v)));
+            }
+
+            renderBotMapOverlay();
+        }
+
+        function setBotMapRadius(km) {
+            botMapRadiusKm = km;
+            const rInput = document.getElementById('botMapRadiusInput');
+            const rSlider = document.getElementById('botMapRadiusSlider');
+            if (rInput) rInput.value = String(km);
+            if (rSlider) rSlider.value = String(Math.min(200, km));
+            renderBotMapOverlay();
+            if (km > 0 && botMapCircle && botMapInstance) {
+                botMapInstance.fitBounds(botMapCircle.getBounds(), { padding: [36, 36], maxZoom: 13 });
+            }
+        }
+
+        function renderBotMapOverlay() {
+            if (!botMapInstance || !botMapLayerGroup || !botMapActiveBot) return;
+
+            botMapLayerGroup.clearLayers();
+            botMapCircle = null;
+
+            const activeId = String(botMapActiveBot.bot_id || '').toUpperCase();
+            const activeColor = getBotMapColor(activeId);
+            const showOtherBots = !!document.getElementById('botMapShowOtherBots')?.checked;
+
+            const bLat = parseFloat(botMapActiveBot.latitude);
+            const bLon = parseFloat(botMapActiveBot.longitude);
+            const hasBotCoords = (!isNaN(bLat) && !isNaN(bLon) && (Math.abs(bLat) > 0.0001 || Math.abs(bLon) > 0.0001));
+
+            // 1. Spindulio ratas aplink aktyvų botą
+            if (hasBotCoords && botMapRadiusKm > 0) {
+                botMapCircle = L.circle([bLat, bLon], {
+                    radius: botMapRadiusKm * 1000,
+                    color: '#2ed573',
+                    weight: 2,
+                    dashArray: '6, 6',
+                    fillColor: '#2ed573',
+                    fillOpacity: 0.10,
+                    interactive: false
+                }).addTo(botMapLayerGroup);
+            }
+
+            // 2. Kiti botai (kai įjungtas kitų botų rodymas)
+            if (showOtherBots) {
+                botMapAllBots.forEach(ob => {
+                    const oid = String(ob.bot_id || '').toUpperCase();
+                    if (oid === activeId) return;
+                    const olat = parseFloat(ob.latitude);
+                    const olon = parseFloat(ob.longitude);
+                    if (isNaN(olat) || isNaN(olon) || (Math.abs(olat) < 0.0001 && Math.abs(olon) < 0.0001)) return;
+                    const oColor = getBotMapColor(oid);
+                    const icon = L.divIcon({
+                        className: '',
+                        html: `<div class="bot-map-pin other-bot" style="background: ${oColor};">🤖 ${escapeHtml(oid)}</div>`,
+                        iconSize: [0, 0]
+                    });
+                    L.marker([olat, olon], { icon, zIndexOffset: 500 })
+                        .bindPopup(`<div style="font-size:0.82rem;"><b>🤖 Botas ${escapeHtml(oid)}</b><br><span style="color:#94a3b8;">${escapeHtml(ob.name || '')}</span></div>`)
+                        .addTo(botMapLayerGroup);
+                });
+            }
+
+            // 3. Kartotuvų taškiukai
+            let ownCount = 0;
+            let ownInRadiusCount = 0;
+            let newlyInRadiusCount = 0;
+            let lockedInRadiusCount = 0;
+            const botCounts = {};
+
+            botMapAllRepeaters.forEach(r => {
+                const rBot = String(r.bot_id || '').toUpperCase();
+                botCounts[rBot || '__NONE__'] = (botCounts[rBot || '__NONE__'] || 0) + 1;
+
+                const isOwn = (rBot === activeId);
+                const isLocked = !!r.is_bot_locked;
+                const distKm = hasBotCoords ? botMapHaversineKm(bLat, bLon, r.latitude, r.longitude) : null;
+                const inRadius = (distKm !== null && botMapRadiusKm > 0 && distKm <= botMapRadiusKm);
+                const isNewlyMatching = (!isOwn && inRadius && !isLocked);
+                const isLockedInRadius = (!isOwn && inRadius && isLocked);
+
+                if (isOwn) {
+                    ownCount++;
+                    if (inRadius) ownInRadiusCount++;
+                } else if (isNewlyMatching) {
+                    newlyInRadiusCount++;
+                } else if (isLockedInRadius) {
+                    lockedInRadiusCount++;
+                }
+
+                // Rodome taškiuką, jei:
+                // - priklauso šiam botui, ARBA
+                // - naujai patenka į pasirinktą atstumo ratą (arba užrakintas patekęs į ratą), ARBA
+                // - vartotojas įjungė „Rodyti kitų botų kartotuvus“
+                if (!isOwn && !inRadius && !showOtherBots) {
+                    return;
+                }
+
+                let fillColor = getBotMapColor(rBot);
+                let strokeColor = '#ffffff';
+                let radius = 6;
+                let weight = 1.5;
+                let fillOpacity = 0.92;
+
+                if (isNewlyMatching) {
+                    fillColor = '#2ed573'; // Naujai į ratą patenkantys kartotuvai – ryškiai žali!
+                    strokeColor = '#ffffff';
+                    radius = 8;
+                    weight = 2.5;
+                    fillOpacity = 0.98;
+                } else if (isLockedInRadius) {
+                    fillColor = getBotMapColor(rBot);
+                    strokeColor = '#ffa502'; // Užrakinti rate – gintarinis rėmelis
+                    radius = 7;
+                    weight = 2.5;
+                    fillOpacity = 0.85;
+                } else if (isOwn) {
+                    fillColor = activeColor;
+                    strokeColor = isLocked ? '#ffa502' : '#ffffff';
+                    radius = 6.5;
+                    weight = isLocked ? 2.2 : 1.5;
+                } else {
+                    // Kito boto kartotuvas už rato ribų
+                    fillColor = getBotMapColor(rBot);
+                    strokeColor = '#0f172a';
+                    radius = 5.5;
+                    weight = 1.5;
+                    fillOpacity = 0.85;
+                }
+
+                const code2b = r.code_2b || r.node_id || '----';
+                const telemAgo = formatBotMapTelemetryAgo(r.telemetry_updated_at);
+                const telemExact = r.telemetry_updated_at ? formatVilniusDate(r.telemetry_updated_at) : '—';
+                const currentBotColor = getBotMapColor(rBot);
+                const distLine = (distKm !== null)
+                    ? `<div style="margin-top:4px; color:#94a3b8; font-size:0.74rem;">📏 Atstumas nuo <b>${escapeHtml(activeId)}</b>: <span style="color:#fff; font-family:var(--font-mono);">${distKm.toFixed(1)} km</span></div>`
+                    : '';
+                let statusLine = '';
+                if (isNewlyMatching) {
+                    statusLine = `<div style="margin-top:6px; padding:3px 7px; border-radius:4px; background:rgba(46,213,115,0.16); border:1px solid rgba(46,213,115,0.45); color:#2ed573; font-size:0.74rem; font-weight:700;">✨ Pateko į ratą → bus priskirtas ${escapeHtml(activeId)}</div>`;
+                } else if (isLocked) {
+                    statusLine = `<div style="margin-top:6px; padding:3px 7px; border-radius:4px; background:rgba(255,165,2,0.14); border:1px solid rgba(255,165,2,0.45); color:#ffa502; font-size:0.74rem; font-weight:700;">🔒 Užrakintas priskyrimas (nekeičiamas)</div>`;
+                }
+
+                const popupHtml = `
+                    <div style="min-width: 210px; font-family: var(--font-sans); line-height: 1.45;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px;">
+                            <strong style="color:#ffffff; font-size:0.9rem;">${escapeHtml(r.node_name || code2b)}</strong>
+                            <span style="font-family:var(--font-mono); font-size:0.76rem; font-weight:700; padding:2px 6px; border-radius:4px; background:rgba(0,210,255,0.16); color:#00d2ff; border:1px solid rgba(0,210,255,0.35);">${escapeHtml(code2b)}</span>
+                        </div>
+                        <div style="font-size:0.78rem; color:#cbd5e1;">
+                            🕒 Telemetrija: <b style="color:${r.telemetry_updated_at ? '#2ed573' : '#f87171'};">${escapeHtml(telemAgo)}</b>
+                            ${r.telemetry_updated_at ? `<div style="font-size:0.69rem; color:#64748b; font-family:var(--font-mono);">${escapeHtml(telemExact)}</div>` : ''}
+                        </div>
+                        <div style="margin-top:5px; font-size:0.76rem; color:#cbd5e1; display:flex; align-items:center; gap:5px;">
+                            <span>🤖 Botas:</span>
+                            <span style="display:inline-flex; align-items:center; gap:4px; padding:1px 7px; border-radius:999px; background:rgba(255,255,255,0.08); border:1px solid ${currentBotColor}; color:#fff; font-family:var(--font-mono); font-weight:700; font-size:0.72rem;">
+                                <span style="width:7px; height:7px; border-radius:50%; background:${currentBotColor};"></span>
+                                ${escapeHtml(rBot || 'Nepriskirtas')}
+                            </span>
+                        </div>
+                        ${distLine}
+                        ${statusLine}
+                    </div>
+                `;
+
+                L.circleMarker([r.latitude, r.longitude], {
+                    radius: radius,
+                    color: strokeColor,
+                    weight: weight,
+                    fillColor: fillColor,
+                    fillOpacity: fillOpacity
+                })
+                .bindPopup(popupHtml)
+                .addTo(botMapLayerGroup);
+            });
+
+            // 4. Aktyvaus boto žymeklis viršuje
+            if (hasBotCoords) {
+                const activePinIcon = L.divIcon({
+                    className: '',
+                    html: `<div class="bot-map-pin" style="background: ${activeColor};">🤖 ${escapeHtml(activeId)}</div>`,
+                    iconSize: [0, 0]
+                });
+                L.marker([bLat, bLon], { icon: activePinIcon, zIndexOffset: 1000 })
+                    .bindPopup(`<div style="font-size:0.84rem;"><b>🤖 ${escapeHtml(botMapActiveBot.name || activeId)} (${escapeHtml(activeId)})</b><br><span style="font-family:var(--font-mono); color:#00d2ff;">${bLat.toFixed(5)}, ${bLon.toFixed(5)}</span><br><span style="color:#94a3b8;">Priskirta kartotuvų (su GPS): <b>${ownCount}</b></span></div>`)
+                    .addTo(botMapLayerGroup);
+            }
+
+            // 5. Atnaujiname priskyrimo mygtuką ir statistikos juostą
+            const assignBtn = document.getElementById('btnBotMapAssign');
+            if (assignBtn) {
+                assignBtn.disabled = (!hasBotCoords || botMapRadiusKm <= 0 || newlyInRadiusCount === 0);
+                assignBtn.innerHTML = newlyInRadiusCount > 0
+                    ? `<span>✅ Priskirti (+${newlyInRadiusCount})</span>`
+                    : `<span>✅ Priskirti (0)</span>`;
+            }
+
+            const statsBar = document.getElementById('botMapStatsBar');
+            if (statsBar) {
+                statsBar.innerHTML = `
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span class="bot-map-legend-chip" style="border-color: ${activeColor}; color: #fff;">
+                            <span class="bot-map-legend-dot" style="background:${activeColor};"></span>
+                            ${escapeHtml(activeId)} kartotuvai: <b>${ownCount}</b>
+                        </span>
+                        ${botMapRadiusKm > 0 ? `
+                            <span class="bot-map-legend-chip" style="border-color: #2ed573; color: #2ed573;">
+                                <span class="bot-map-legend-dot" style="background:#2ed573;"></span>
+                                Naujai rate (${botMapRadiusKm} km): <b>+${newlyInRadiusCount}</b>
+                            </span>
+                            <span class="bot-map-legend-chip" style="border-color: rgba(255,255,255,0.18);">
+                                Jau ${escapeHtml(activeId)} rate: <b>${ownInRadiusCount}</b>
+                            </span>
+                            ${lockedInRadiusCount > 0 ? `
+                                <span class="bot-map-legend-chip" style="border-color: #ffa502; color: #ffa502;">
+                                    🔒 Užrakinti rate (nekeičiami): <b>${lockedInRadiusCount}</b>
+                                </span>
+                            ` : ''}
+                        ` : `<span style="color: var(--text-dim); font-size: 0.76rem;">Įveskite spindulį (km), kad pamatytumėte ratą ir į jį patenkančius kartotuvus.</span>`}
+                    </div>
+                `;
+            }
+
+            // 6. Botų spalvų legenda
+            const legendBar = document.getElementById('botMapLegendBar');
+            if (legendBar) {
+                if (showOtherBots) {
+                    const entries = Object.keys(botMapColorRegistry).map(id => {
+                        const c = botMapColorRegistry[id];
+                        const cnt = botCounts[id] || 0;
+                        const isAct = (id === activeId);
+                        return `
+                            <span class="bot-map-legend-chip" style="${isAct ? 'border-color:' + c + '; color:#fff; font-weight:700;' : ''}">
+                                <span class="bot-map-legend-dot" style="background:${c};"></span>
+                                ${escapeHtml(id)} (${cnt})
+                            </span>
+                        `;
+                    });
+                    if (botCounts['__NONE__']) {
+                        entries.push(`
+                            <span class="bot-map-legend-chip">
+                                <span class="bot-map-legend-dot" style="background:#94a3b8;"></span>
+                                Nepriskirti (${botCounts['__NONE__']})
+                            </span>
+                        `);
+                    }
+                    legendBar.innerHTML = `<span style="font-size:0.72rem; color:var(--text-muted); margin-right:4px;">Spalvos pagal botą:</span>` + entries.join('');
+                    legendBar.style.display = 'flex';
+                } else {
+                    legendBar.innerHTML = '';
+                    legendBar.style.display = 'none';
+                }
+            }
+        }
+
+        async function assignFromBotMap() {
+            if (!botMapActiveBot || botMapRadiusKm <= 0) return;
+            const botId = String(botMapActiveBot.bot_id || '').toUpperCase();
+            const btn = document.getElementById('btnBotMapAssign');
+            const origHtml = btn ? btn.innerHTML : '';
+
+            if (!confirm(`Priskirti visus neužrakintus kartotuvus, patenkančius į ${botMapRadiusKm} km spindulį, botui '${botId}'?\n\nKartotuvai su pažymėtu „🔒 Užrakinti boto priskyrimą“ nebus keičiami.`)) {
+                return;
+            }
+
+            try {
+                if (btn) {
+                    btn.disabled = true;
+                    btn.innerHTML = '<span>⏳ Priskiriama...</span>';
+                }
+
+                const res = await fetch('api.php?action=assign_bot_repeaters_by_distance', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        bot_id: botId,
+                        radius_km: botMapRadiusKm,
+                        dry_run: false
+                    })
+                });
+                const data = await res.json();
+                if (!data.success) {
+                    throw new Error(data.error || 'Nepavyko priskirti kartotuvų');
+                }
+
+                showToast(data.message || `Priskirta ${data.assigned_count} kartotuvų!`, 'success');
+                await refreshBotMapData(botId, false);
+                await loadBots();
+                await loadStats();
+                if (currentTab === 'nodes') {
+                    await loadNodes(nodesPage);
+                } else if (currentTab === 'tools') {
+                    await loadNodeQueue();
+                }
+            } catch (err) {
+                console.error('Klaida priskiriant iš boto žemėlapio:', err);
+                showToast(err.message, 'error');
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = origHtml;
+                }
+            }
         }
 
         function openCreateBotModal() {
@@ -6435,15 +7111,17 @@ $isLoggedIn = isAdminLoggedIn();
                 const openPacketModal = document.getElementById('packetModal')?.classList.contains('active');
                 const openEditModal = document.getElementById('editNodeModal')?.classList.contains('active');
                 const openBotModal = document.getElementById('editBotModal')?.classList.contains('active');
+                const openBotMapModalEl = document.getElementById('botMapModal')?.classList.contains('active');
                 const openApiLogModal = document.getElementById('apiLogModal')?.classList.contains('active');
                 if (openPacketModal) closeModal('packetModal', true);
                 else if (openEditModal) closeModal('editNodeModal', true);
                 else if (openBotModal) closeModal('editBotModal', true);
+                else if (openBotMapModalEl) closeModal('botMapModal', true);
                 else if (openApiLogModal) closeModal('apiLogModal', true);
             }
         });
 
-        ['packetModal', 'editNodeModal', 'editBotModal', 'apiLogModal'].forEach(id => {
+        ['packetModal', 'editNodeModal', 'editBotModal', 'botMapModal', 'apiLogModal'].forEach(id => {
             const el = document.getElementById(id);
             if (el) {
                 el.addEventListener('click', (e) => {
