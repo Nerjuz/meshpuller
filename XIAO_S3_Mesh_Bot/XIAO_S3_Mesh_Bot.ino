@@ -87,6 +87,41 @@ void IRAM_ATTR setFlag(void) {
 
 unsigned long lastTelemetryRequest = 0;
 bool sessionLoggedIn = false;
+bool loraInitialized = false;
+bool identityInitialized = false;
+
+// MeshCore ADVERT vėliavėlės (app_data[0]) ir Node Discovery konstantos
+#define ADV_TYPE_CHAT               0x01
+#define ADV_TYPE_REPEATER           0x02
+#define ADV_NAME_MASK               0x80
+#define MAX_ADVERT_NAME_BYTES       31
+
+#define CTL_TYPE_NODE_DISCOVER_REQ  0x80
+#define CTL_TYPE_NODE_DISCOVER_RESP 0x90
+
+// ================================================================================
+// 🛰️ APLINKINIŲ KARTOTUVŲ (R) STEBĖJIMO IR SKENAVIMO SĄRAŠAS (RAM)
+// ================================================================================
+static const size_t MAX_HEARD_REPEATERS = 32;
+struct HeardRepeater {
+  bool active;
+  uint8_t pubKey[PUB_KEY_SIZE];
+  uint8_t keyLen;            // 32 (pilnas raktas) arba 8 (prefiksas)
+  String name;               // Pavadinimas iš ADVERT arba serverio sąrašo
+  float rssi;                // Paskutinis RSSI (dBm)
+  float snr;                 // Paskutinis SNR (dB)
+  bool hasRemoteSnr;         // Ar turime atgalinį SNR (kaip kartotuvas girdi botą)
+  float remoteSnr;           // Kartotuvo praneštas SNR (dB) iš Node Discovery
+  uint8_t minHops;           // Mažiausias matytas šuolių skaičius (0 = tiesioginis)
+  uint8_t lastHops;          // Paskutinis matytas šuolių skaičius
+  bool discoveredViaScan;    // true, jei atsakė į aktyvų Zero-Hop Discover skenavimą
+  unsigned long lastSeenMs;  // millis() paskutinio paketo gavimo metu
+  uint32_t seenCount;        // Kiek kartų girdėtas
+};
+
+static HeardRepeater heardRepeaters[MAX_HEARD_REPEATERS];
+static uint32_t activeDiscoverTag = 0;
+static uint32_t activeDiscoverRespCount = 0;
 
 // ================================================================================
 // 🔑 MESHCORE KRIPTOGRAFIJA IR RAKTAI
@@ -205,6 +240,18 @@ uint32_t getNextTimestamp() {
   return ts;
 }
 
+static uint32_t lastAdvertTimestamp = 0;
+
+uint32_t getAdvertTimestamp() {
+  time_t now = time(nullptr);
+  uint32_t ts = (now >= 1700000000UL) ? (uint32_t)now : (1735689600UL + (uint32_t)(millis() / 1000));
+  if (ts <= lastAdvertTimestamp) {
+    ts = lastAdvertTimestamp + 1;
+  }
+  lastAdvertTimestamp = ts;
+  return ts;
+}
+
 
 // Funkcijų prototipai
 void scanWiFiNetworks();
@@ -220,8 +267,14 @@ bool processIncomingPacket(uint8_t expectedSenderHash = 0, WaitTarget waitTarget
 void sendMeshCoreLogin(size_t repIdx);
 void sendMeshCorePath(size_t repIdx);
 void sendMeshCoreStatusRequest(size_t repIdx);
-void sendMeshCoreRaw(uint8_t header, uint8_t pathLen, const uint8_t* path, const uint8_t* payload, size_t payloadLen,
-                     const char* targetName = nullptr, const char* targetPubKey = nullptr, const uint8_t* sharedSecret = nullptr);
+bool sendMeshCoreAdvert(bool flood, String& outName, String& outError, size_t& outPacketLen, uint8_t& outHeader);
+bool applyLoRaTxPower(int8_t dbm);
+size_t getHeardRepeatersCount();
+bool scanNearbyRepeaters(unsigned long listenMs, uint32_t& outNewResponses, String& outError);
+void serializeHeardRepeatersJson(String& outJson, bool scanned, uint32_t discoverReplies, const char* errorMsg);
+bool sendMeshCoreRaw(uint8_t header, uint8_t pathLen, const uint8_t* path, const uint8_t* payload, size_t payloadLen,
+                     const char* targetName = nullptr, const char* targetPubKey = nullptr, const uint8_t* sharedSecret = nullptr,
+                     size_t* outEncodedLen = nullptr);
 void yieldDelay(unsigned long ms);
 uint8_t getPathLengthByte(uint8_t hops = 0);
 
@@ -281,11 +334,14 @@ void setup() {
   // 2. Generuojame unikalų ESP32 mazgo raktą (tik save – kartotuvų raktai generuojami po JSON parsisiuntimo)
   generateSelfIdentity();
 
-  // 3. Wi-Fi ryšys ir NTP laikas
+  // 3. SX1262 LoRa radijas (inicijuojamas prieš Wi-Fi, kad Web UI Advert mygtukai veiktų iškart net be interneto)
+  initLoRa();
+
+  // 4. Wi-Fi ryšys ir NTP laikas
   connectToWiFi();
   delay(200);
 
-  // 3. Inicijuojame foninę API siuntimo eilę ir užduotį (Core 0),
+  // 5. Inicijuojame foninę API siuntimo eilę ir užduotį (Core 0),
   // kad išsiuntus duomenis į API NIEKADA nebūtų laukiama serverio atsakymo,
   // o pagrindinis branduolys (Core 1) netrukdomas klausytųsi LoRa radijo eterio!
   apiQueue = xQueueCreate(32, sizeof(QueuedApiMessage));
@@ -299,9 +355,6 @@ void setup() {
     &apiTaskHandle,
     0 // Paleidžiama ant Core 0 (Wi-Fi branduolys)
   );
-
-  // 4. SX1262 LoRa radijas
-  initLoRa();
 
   Serial.println("\n[Sistema] Paruošta darbui. Iškart inicijuojamas pirmasis duomenų gavimas...");
   requestTelemetryFromAllRepeaters();
@@ -631,7 +684,9 @@ void initLoRa() {
 
   // 2. SX1262 parametrai:
   // Dažnis, Pralaidumas (BW), SF, CR, SyncWord, Galia (dBm), Preamble, TCXO įtampa (1.8V), DC-DC reguliatorius
-  int state = radio.begin(LORA_FREQ, LORA_BW, LORA_SF, LORA_CR, LORA_SYNC_WORD, LORA_TX_POWER, LORA_PREAMBLE_LEN, 1.8f, false);
+  if (LORA_TX_POWER_DBM < MIN_LORA_TX_POWER) LORA_TX_POWER_DBM = MIN_LORA_TX_POWER;
+  if (LORA_TX_POWER_DBM > MAX_LORA_TX_POWER) LORA_TX_POWER_DBM = MAX_LORA_TX_POWER;
+  int state = radio.begin(LORA_FREQ, LORA_BW, LORA_SF, LORA_CR, LORA_SYNC_WORD, LORA_TX_POWER_DBM, LORA_PREAMBLE_LEN, 1.8f, false);
 
   if (state == RADIOLIB_ERR_NONE) {
     Serial.println("SĖKMINGAI!");
@@ -641,7 +696,7 @@ void initLoRa() {
     radio.setRxBoostedGainMode(true);
 
     Serial.printf("[LoRa Parametrai] Dažnis: %.3f MHz | BW: %.1f kHz | SF: %d | CR: 4/%d | Galia: %d dBm | Preamble: %d\n",
-                  LORA_FREQ, LORA_BW, LORA_SF, LORA_CR, LORA_TX_POWER, LORA_PREAMBLE_LEN);
+                  LORA_FREQ, LORA_BW, LORA_SF, LORA_CR, (int)LORA_TX_POWER_DBM, LORA_PREAMBLE_LEN);
   } else {
     Serial.printf("KLAIDA! Kodas: %d\n", state);
     Serial.println("[LoRa] Patikrinkite modulio kontaktus ir maitinimą!");
@@ -652,7 +707,27 @@ void initLoRa() {
   radio.setDio1Action(setFlag);
   receivedFlag = false;
   radio.startReceive();
+  loraInitialized = true;
   Serial.println("[LoRa] Klausymosi režimas aktyvuotas.");
+}
+
+bool applyLoRaTxPower(int8_t dbm) {
+  if (dbm < MIN_LORA_TX_POWER) dbm = MIN_LORA_TX_POWER;
+  if (dbm > MAX_LORA_TX_POWER) dbm = MAX_LORA_TX_POWER;
+  LORA_TX_POWER_DBM = dbm;
+
+  if (!loraInitialized) {
+    Serial.printf("[LoRa] TX galia nustatyta į %d dBm (bus pritaikyta inicijavus radiją).\n", (int)LORA_TX_POWER_DBM);
+    return true;
+  }
+
+  int state = radio.setOutputPower(LORA_TX_POWER_DBM);
+  if (state == RADIOLIB_ERR_NONE) {
+    Serial.printf("[LoRa] TX galia sėkmingai pakeista į %d dBm.\n", (int)LORA_TX_POWER_DBM);
+    return true;
+  }
+  Serial.printf("[LoRa Klaida] Nepavyko pakeisti TX galios į %d dBm (kodas: %d).\n", (int)LORA_TX_POWER_DBM, state);
+  return false;
 }
 
 // ================================================================================
@@ -676,6 +751,7 @@ void generateSelfIdentity() {
   myNodeHash = myPublicKey[0];
   MY_PUBKEY_HEX = bytesToHexString(myPublicKey, PUB_KEY_SIZE);
   MY_PRVKEY_HEX = bytesToHexString(myPrivateKey, PRV_KEY_SIZE);
+  identityInitialized = true;
 
   Serial.println("\n[MeshCore Kriptografija - Mūsų Tapatybė]");
   Serial.printf("  * Mūsų ESP32 Mazgo Hash: %02X\n", myNodeHash);
@@ -978,8 +1054,9 @@ uint8_t getPathLengthByte(uint8_t hops) {
 // 📤 MESHCORE PAKETŲ SIUNTIMAS
 // ================================================================================
 
-void sendMeshCoreRaw(uint8_t header, uint8_t pathLen, const uint8_t* path, const uint8_t* payload, size_t payloadLen,
-                     const char* targetName, const char* targetPubKey, const uint8_t* sharedSecret) {
+bool sendMeshCoreRaw(uint8_t header, uint8_t pathLen, const uint8_t* path, const uint8_t* payload, size_t payloadLen,
+                     const char* targetName, const char* targetPubKey, const uint8_t* sharedSecret,
+                     size_t* outEncodedLen) {
   uint8_t packet[256];
   size_t idx = MeshCorePacket::encode(packet, sizeof(packet), header, pathLen, path, payload, payloadLen,
                                       {SCOPE_NAME.c_str(), static_cast<uint16_t>(SCOPE_CODE_1),
@@ -989,8 +1066,10 @@ void sendMeshCoreRaw(uint8_t header, uint8_t pathLen, const uint8_t* path, const
     Serial.println(MeshCorePacket::hasTransportCodes(rType)
       ? "[LoRa TX KLAIDA] Nepavyko paruošti Scope paketo: patikrinkite viešą SCOPE_NAME ir transporto kodų nustatymus."
       : "[LoRa TX KLAIDA] Nepavyko paruošti paketo.");
-    return;
+    if (outEncodedLen != nullptr) *outEncodedLen = 0;
+    return false;
   }
+  if (outEncodedLen != nullptr) *outEncodedLen = idx;
 
   uint8_t pType = (header >> 2) & 0x0F;
 
@@ -1040,7 +1119,9 @@ void sendMeshCoreRaw(uint8_t header, uint8_t pathLen, const uint8_t* path, const
     rawTxDoc["is_encrypted"] = false;
   }
 
-  sendToAPI(rawTxDoc);
+  if (apiQueue != nullptr) {
+    sendToAPI(rawTxDoc);
+  }
 
   // Siuntimo metu atjungiame RX vėliavėlę, kad TXDone pertrauktis nesukeltų klaidingo RX
   receivedFlag = false;
@@ -1060,9 +1141,404 @@ void sendMeshCoreRaw(uint8_t header, uint8_t pathLen, const uint8_t* path, const
 
   if (state == RADIOLIB_ERR_NONE) {
     Serial.println("[LoRa TX] Paketas sėkmingai ištransliuotas į eterį.");
+    return true;
   } else {
     Serial.printf("[LoRa TX KLAIDA] Nepavyko išsiųsti, klaidos kodas: %d\n", state);
+    return false;
   }
+}
+
+// 0. Siunčiamas pasirašytas MeshCore ADVERT paketas (Flood arba Paprastas Zero-Hop)
+// Vardas tinkle: "MeshPuller {BOT_ID}"
+bool sendMeshCoreAdvert(bool flood, String& outName, String& outError, size_t& outPacketLen, uint8_t& outHeader) {
+  outPacketLen = 0;
+  outHeader = 0;
+  outError = "";
+
+  String botIdTrimmed = BOT_ID;
+  botIdTrimmed.trim();
+  outName = (botIdTrimmed.length() > 0) ? ("MeshPuller " + botIdTrimmed) : String("MeshPuller");
+  if (outName.length() > MAX_ADVERT_NAME_BYTES) {
+    outName = outName.substring(0, MAX_ADVERT_NAME_BYTES);
+  }
+
+  if (!loraInitialized) {
+    outError = "LoRa radijas dar neinicializuotas (palaukite kelias sekundes po paleidimo).";
+    Serial.printf("[ADVERT Klaida] %s\n", outError.c_str());
+    return false;
+  }
+
+  if (!identityInitialized) {
+    generateSelfIdentity();
+  }
+
+  // 1. Paruošiame app_data: [flags = ADV_TYPE_CHAT | ADV_NAME_MASK][UTF-8 vardas be \0]
+  uint8_t appData[1 + MAX_ADVERT_NAME_BYTES];
+  size_t nameLen = outName.length();
+  if (nameLen > MAX_ADVERT_NAME_BYTES) nameLen = MAX_ADVERT_NAME_BYTES;
+
+  appData[0] = (uint8_t)(ADV_TYPE_CHAT | ADV_NAME_MASK); // 0x81
+  memcpy(&appData[1], outName.c_str(), nameLen);
+  size_t appDataLen = 1 + nameLen;
+
+  // 2. Laiko žyma (uint32 LE)
+  uint32_t ts = getAdvertTimestamp();
+  uint8_t tsBytes[4] = {
+    (uint8_t)(ts & 0xFF),
+    (uint8_t)((ts >> 8) & 0xFF),
+    (uint8_t)((ts >> 16) & 0xFF),
+    (uint8_t)((ts >> 24) & 0xFF)
+  };
+
+  // 3. Pasirašomi duomenys pagal MeshCore specifikaciją: pub_key (32B) || timestamp (4B LE) || app_data
+  uint8_t signedData[PUB_KEY_SIZE + 4 + 1 + MAX_ADVERT_NAME_BYTES];
+  memcpy(&signedData[0], myPublicKey, PUB_KEY_SIZE);
+  memcpy(&signedData[PUB_KEY_SIZE], tsBytes, 4);
+  memcpy(&signedData[PUB_KEY_SIZE + 4], appData, appDataLen);
+  size_t signedDataLen = PUB_KEY_SIZE + 4 + appDataLen;
+
+  uint8_t signature[SIGNATURE_SIZE];
+  MeshCrypto::sign(signature, signedData, signedDataLen, myPublicKey, myPrivateKey);
+
+  // 4. Suformuojame ADVERT krovinį: [pub_key 32B][timestamp 4B][signature 64B][app_data]
+  uint8_t payload[PUB_KEY_SIZE + 4 + SIGNATURE_SIZE + 1 + MAX_ADVERT_NAME_BYTES];
+  size_t pLen = 0;
+  memcpy(&payload[pLen], myPublicKey, PUB_KEY_SIZE); pLen += PUB_KEY_SIZE;
+  memcpy(&payload[pLen], tsBytes, 4);                pLen += 4;
+  memcpy(&payload[pLen], signature, SIGNATURE_SIZE); pLen += SIGNATURE_SIZE;
+  memcpy(&payload[pLen], appData, appDataLen);       pLen += appDataLen;
+
+  // 5. Maršruto tipas:
+  //    - Flood advert: ROUTE_TYPE_FLOOD (arba ROUTE_TYPE_TRANSPORT_FLOOD jei įjungtas Scope), pathLen = getPathLengthByte(0)
+  //    - Paprastas (Zero-Hop) advert: ROUTE_TYPE_DIRECT, pathLen = 0x00 (tiesiogiai girdimas kaimynams be persiuntimo)
+  uint8_t routeType = flood ? MeshCorePacket::repeaterRouteType(false, ENABLE_SCOPE) : ROUTE_TYPE_DIRECT;
+  uint8_t header = ((PAYLOAD_TYPE_ADVERT & 0x0F) << 2) | routeType;
+  uint8_t pathLen = flood ? getPathLengthByte(0) : 0x00;
+  outHeader = header;
+
+  Serial.printf("\n[ADVERT] Siunčiamas %s ADVERT | Vardas: '%s' | TS: %lu | Header: 0x%02X | PathLen: 0x%02X\n",
+                flood ? "FLOOD" : "PAPRASTAS (Zero-Hop)",
+                outName.c_str(), (unsigned long)ts, header, pathLen);
+
+  bool ok = sendMeshCoreRaw(header, pathLen, nullptr, payload, pLen, outName.c_str(), MY_PUBKEY_HEX.c_str(), nullptr, &outPacketLen);
+  if (!ok) {
+    outError = "LoRa siuntimas nepavyko (patikrinkite radijo modulį arba Scope nustatymus).";
+  }
+  return ok;
+}
+
+// ================================================================================
+// 🛰️ APLINKINIŲ KARTOTUVŲ (R) FIKSAVIMAS IR AKTYVUS SKENAVIMAS (NODE DISCOVERY)
+// ================================================================================
+
+static void recordHeardRepeater(const uint8_t* pubKey, uint8_t keyLen, const char* name,
+                                float rssi, float snr, uint8_t hops,
+                                bool discovered, bool hasRemoteSnr, float remoteSnr) {
+  if (pubKey == nullptr || keyLen < 8) return;
+  if (keyLen > PUB_KEY_SIZE) keyLen = PUB_KEY_SIZE;
+
+  // Ignoruojame savo paties viešąjį raktą
+  if (identityInitialized && memcmp(pubKey, myPublicKey, keyLen) == 0) {
+    return;
+  }
+
+  // Jei pavadinimas tuščias, paieškome ar jį žinome iš parsiųsto monitoredRepeaters[] sąrašo
+  String resolvedName = (name != nullptr) ? String(name) : String("");
+  resolvedName.trim();
+  if (resolvedName.length() == 0) {
+    for (size_t i = 0; i < monitoredRepeatersCount; i++) {
+      if (monitoredNodes[i].initialized && memcmp(monitoredNodes[i].pubKey, pubKey, keyLen) == 0) {
+        resolvedName = monitoredRepeaters[i].name;
+        break;
+      }
+    }
+  }
+
+  int foundIdx = -1;
+  int freeIdx = -1;
+  int oldestIdx = 0;
+  unsigned long oldestMs = 0xFFFFFFFFUL;
+
+  for (size_t i = 0; i < MAX_HEARD_REPEATERS; i++) {
+    if (heardRepeaters[i].active) {
+      uint8_t cmpLen = min(keyLen, heardRepeaters[i].keyLen);
+      if (cmpLen >= 8 && memcmp(heardRepeaters[i].pubKey, pubKey, cmpLen) == 0) {
+        foundIdx = (int)i;
+        break;
+      }
+      if (heardRepeaters[i].lastSeenMs < oldestMs) {
+        oldestMs = heardRepeaters[i].lastSeenMs;
+        oldestIdx = (int)i;
+      }
+    } else if (freeIdx < 0) {
+      freeIdx = (int)i;
+    }
+  }
+
+  int idx = (foundIdx >= 0) ? foundIdx : ((freeIdx >= 0) ? freeIdx : oldestIdx);
+  HeardRepeater& entry = heardRepeaters[idx];
+
+  if (foundIdx < 0) {
+    entry.active = true;
+    memset(entry.pubKey, 0, sizeof(entry.pubKey));
+    memcpy(entry.pubKey, pubKey, keyLen);
+    entry.keyLen = keyLen;
+    entry.name = resolvedName;
+    entry.rssi = rssi;
+    entry.snr = snr;
+    entry.hasRemoteSnr = hasRemoteSnr;
+    entry.remoteSnr = remoteSnr;
+    entry.minHops = hops;
+    entry.lastHops = hops;
+    entry.discoveredViaScan = discovered;
+    entry.lastSeenMs = millis();
+    entry.seenCount = 1;
+  } else {
+    if (keyLen > entry.keyLen) {
+      memcpy(entry.pubKey, pubKey, keyLen);
+      entry.keyLen = keyLen;
+    }
+    if (resolvedName.length() > 0) {
+      entry.name = resolvedName;
+    }
+    // Jei ką tik (per 15 s) gavome tiesioginį 0-hop signalą, neleidžiame vėlesniam multi-hop aidui perrašyti tiesioginio RSSI/SNR
+    bool isRecentDirectEcho = (entry.minHops == 0 && hops > 0 && (millis() - entry.lastSeenMs) < 15000UL);
+    if (!isRecentDirectEcho) {
+      entry.rssi = rssi;
+      entry.snr = snr;
+      entry.lastHops = hops;
+    }
+    if (hops < entry.minHops) {
+      entry.minHops = hops;
+    }
+    if (hasRemoteSnr) {
+      entry.hasRemoteSnr = true;
+      entry.remoteSnr = remoteSnr;
+    }
+    if (discovered) {
+      entry.discoveredViaScan = true;
+    }
+    entry.lastSeenMs = millis();
+    entry.seenCount++;
+  }
+}
+
+// Išanalizuoja gautą ADVERT paketą: jei tai Kartotuvas (ADV_TYPE_REPEATER = 2), įrašo į aplinkinių R sąrašą
+static void recordAdvertIfRepeater(const uint8_t* payload, size_t payloadLen, float rssi, float snr, uint8_t hopCount) {
+  if (payload == nullptr || payloadLen < 37) return;
+
+  bool formatA = (payloadLen >= 101);
+  size_t flagsOffset = formatA ? 100 : 36;
+  if (payloadLen <= flagsOffset) return;
+
+  uint8_t appFlags = payload[flagsOffset];
+  uint8_t appType = appFlags & 0x03; // 0=generic, 1=chat, 2=repeater, 3=room
+  if (appType != ADV_TYPE_REPEATER) {
+    return;
+  }
+
+  bool hasLocation = ((appFlags >> 4) & 1) != 0;
+  bool hasFeat1    = ((appFlags >> 5) & 1) != 0;
+  bool hasFeat2    = ((appFlags >> 6) & 1) != 0;
+  bool hasName     = ((appFlags >> 7) & 1) != 0;
+
+  size_t cur = flagsOffset + 1;
+  if (hasLocation) {
+    if (payloadLen < cur + 8) return;
+    cur += 8;
+  }
+  if (hasFeat1) {
+    if (payloadLen < cur + 2) return;
+    cur += 2;
+  }
+  if (hasFeat2) {
+    if (payloadLen < cur + 2) return;
+    cur += 2;
+  }
+
+  String nodeName = "";
+  if (hasName && payloadLen > cur) {
+    size_t nLen = payloadLen - cur;
+    if (nLen > 48) nLen = 48;
+    for (size_t i = 0; i < nLen; i++) {
+      uint8_t ch = payload[cur + i];
+      if (ch == 0) break;
+      if (ch < 0x20 || ch == 0x7F) {
+        // Sugadintas pavadinimas su valdymo simboliais (radijo klaida) – ignoruojame vardą
+        nodeName = "";
+        break;
+      }
+      nodeName += (char)ch;
+    }
+    nodeName.trim();
+  }
+
+  recordHeardRepeater(payload, PUB_KEY_SIZE, nodeName.c_str(), rssi, snr, hopCount, false, false, 0.0f);
+}
+
+// Apdoroja gautą PAYLOAD_TYPE_CONTROL -> CTL_TYPE_NODE_DISCOVER_RESP paketą iš artimų kartotuvų
+static bool handleControlDiscoverResponse(const uint8_t* payload, size_t payloadLen, float rssi, float snr) {
+  if (payload == nullptr || payloadLen < 14) return false;
+  if ((payload[0] & 0xF0) != CTL_TYPE_NODE_DISCOVER_RESP) return false;
+
+  uint8_t nodeType = payload[0] & 0x0F;
+  if (nodeType != ADV_TYPE_REPEATER) {
+    return true;
+  }
+
+  float remoteSnr = ((int8_t)payload[1]) / 4.0f;
+  uint32_t respTag = (uint32_t)payload[2]
+                   | ((uint32_t)payload[3] << 8)
+                   | ((uint32_t)payload[4] << 16)
+                   | ((uint32_t)payload[5] << 24);
+  uint8_t keyLen = (payloadLen >= 6 + PUB_KEY_SIZE) ? PUB_KEY_SIZE : (uint8_t)(payloadLen - 6);
+  const uint8_t* pubKey = &payload[6];
+
+  recordHeardRepeater(pubKey, keyLen, nullptr, rssi, snr, 0, true, true, remoteSnr);
+
+  if (activeDiscoverTag != 0 && respTag == activeDiscoverTag) {
+    activeDiscoverRespCount++;
+  }
+
+  Serial.printf("[Discover R] ✅ Rastas tiesioginis kartotuvas %02X%02X%02X%02X | RSSI: %.1f dBm | SNR: %.1f dB | Kartotuvo SNR: %.1f dB\n",
+                pubKey[0], pubKey[1], pubKey[2], pubKey[3], rssi, snr, remoteSnr);
+  return true;
+}
+
+size_t getHeardRepeatersCount() {
+  size_t cnt = 0;
+  for (size_t i = 0; i < MAX_HEARD_REPEATERS; i++) {
+    if (heardRepeaters[i].active) cnt++;
+  }
+  return cnt;
+}
+
+bool scanNearbyRepeaters(unsigned long listenMs, uint32_t& outNewResponses, String& outError) {
+  outNewResponses = 0;
+  outError = "";
+
+  if (!loraInitialized) {
+    outError = "LoRa radijas dar neinicializuotas (palaukite kelias sekundes po paleidimo).";
+    return false;
+  }
+  if (!identityInitialized) {
+    generateSelfIdentity();
+  }
+
+  // Generuojame atsitiktinį 4B Discover žymeklį (tag)
+  esp_fill_random(&activeDiscoverTag, sizeof(activeDiscoverTag));
+  if (activeDiscoverTag == 0) activeDiscoverTag = 1;
+  activeDiscoverRespCount = 0;
+
+  // Oficialus MeshCore Zero-Hop Node Discovery Request (PAYLOAD_TYPE_CONTROL + ROUTE_TYPE_DIRECT)
+  uint8_t header = ((PAYLOAD_TYPE_CONTROL & 0x0F) << 2) | ROUTE_TYPE_DIRECT; // 0x2E
+  uint8_t payload[6];
+  payload[0] = CTL_TYPE_NODE_DISCOVER_REQ; // 0x80 (pilnas 32B pub_key)
+  payload[1] = (uint8_t)(1 << ADV_TYPE_REPEATER); // 0x04 (tik kartotuvai R)
+  payload[2] = (uint8_t)(activeDiscoverTag & 0xFF);
+  payload[3] = (uint8_t)((activeDiscoverTag >> 8) & 0xFF);
+  payload[4] = (uint8_t)((activeDiscoverTag >> 16) & 0xFF);
+  payload[5] = (uint8_t)((activeDiscoverTag >> 24) & 0xFF);
+
+  Serial.printf("\n[Discover R] Siunčiama Zero-Hop kartotuvų paieška (Tag: 0x%08lX, laukiama %.1f s)...\n",
+                (unsigned long)activeDiscoverTag, listenMs / 1000.0f);
+
+  bool txOk = sendMeshCoreRaw(header, 0x00, nullptr, payload, sizeof(payload), "DISCOVER_R", nullptr, nullptr);
+  if (!txOk) {
+    outError = "Nepavyko išsiųsti kartotuvų skenavimo užklausos per LoRa.";
+    return false;
+  }
+
+  unsigned long startMs = millis();
+  while (millis() - startMs < listenMs) {
+    if (receivedFlag) {
+      receivedFlag = false;
+      processIncomingPacket(0);
+      radio.startReceive();
+    }
+    delay(10);
+  }
+
+  outNewResponses = activeDiscoverRespCount;
+  Serial.printf("[Discover R] Skenavimas baigtas. Tiesiogiai atsakė: %lu | Iš viso matyta R: %u\n",
+                (unsigned long)outNewResponses, (unsigned int)getHeardRepeatersCount());
+  return true;
+}
+
+void serializeHeardRepeatersJson(String& outJson, bool scanned, uint32_t discoverReplies, const char* errorMsg) {
+  // Surūšiuojame indeksus: pirmiausia tiesioginiai (0 hop), tada pagal stipriausią RSSI
+  size_t indices[MAX_HEARD_REPEATERS];
+  size_t count = 0;
+  for (size_t i = 0; i < MAX_HEARD_REPEATERS; i++) {
+    if (heardRepeaters[i].active) {
+      indices[count++] = i;
+    }
+  }
+  for (size_t i = 0; i < count; i++) {
+    for (size_t j = i + 1; j < count; j++) {
+      const HeardRepeater& a = heardRepeaters[indices[i]];
+      const HeardRepeater& b = heardRepeaters[indices[j]];
+      bool swapIt = false;
+      if (b.minHops < a.minHops) swapIt = true;
+      else if (b.minHops == a.minHops && b.rssi > a.rssi) swapIt = true;
+      if (swapIt) {
+        size_t tmp = indices[i];
+        indices[i] = indices[j];
+        indices[j] = tmp;
+      }
+    }
+  }
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument doc;
+  JsonArray arr = doc["repeaters"].to<JsonArray>();
+#else
+  DynamicJsonDocument doc(8192);
+  JsonArray arr = doc.createNestedArray("repeaters");
+#endif
+
+  doc["success"] = (errorMsg == nullptr || strlen(errorMsg) == 0);
+  doc["scanned"] = scanned;
+  doc["discover_replies"] = discoverReplies;
+  doc["count"] = count;
+  doc["tx_power"] = LORA_TX_POWER_DBM;
+  doc["lora_ready"] = loraInitialized;
+  if (errorMsg != nullptr && strlen(errorMsg) > 0) {
+    doc["error"] = errorMsg;
+  }
+
+  unsigned long nowMs = millis();
+  for (size_t k = 0; k < count; k++) {
+    const HeardRepeater& r = heardRepeaters[indices[k]];
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonObject obj = arr.add<JsonObject>();
+#else
+    JsonObject obj = arr.createNestedObject();
+#endif
+    String pubHex = bytesToHexString(r.pubKey, r.keyLen);
+    String shortId = pubHex.substring(0, (pubHex.length() > 8) ? 8 : pubHex.length());
+    shortId.toUpperCase();
+
+    obj["id"] = shortId;
+    obj["public_key"] = pubHex;
+    obj["name"] = r.name.length() > 0 ? r.name : ("R [" + shortId.substring(0, 4) + "]");
+    obj["has_name"] = (r.name.length() > 0);
+    obj["rssi"] = (int)roundf(r.rssi);
+    obj["snr"] = roundf(r.snr * 10.0f) / 10.0f;
+    obj["has_remote_snr"] = r.hasRemoteSnr;
+    if (r.hasRemoteSnr) {
+      obj["remote_snr"] = roundf(r.remoteSnr * 10.0f) / 10.0f;
+    }
+    obj["hops"] = r.minHops;
+    obj["last_hops"] = r.lastHops;
+    obj["direct"] = (r.minHops == 0);
+    obj["discovered"] = r.discoveredViaScan;
+    obj["seen_count"] = r.seenCount;
+    obj["ago_sec"] = (nowMs >= r.lastSeenMs) ? ((nowMs - r.lastSeenMs) / 1000UL) : 0UL;
+  }
+
+  outJson = "";
+  serializeJson(doc, outJson);
 }
 
 // 1. Siunčiama užšifruota prisijungimo (Login) užklausa su slaptažodžiu
@@ -1326,11 +1802,28 @@ bool processIncomingPacket(uint8_t expectedSenderHash, WaitTarget waitTarget) {
   size_t payloadLen = length - payloadOffset;
 
   // --------------------------------------------------------------------------
+  // 0. APLINKINIŲ KARTOTUVŲ (R) FIKSAVIMAS IŠ DISCOVER IR ADVERT PAKETŲ:
+  // --------------------------------------------------------------------------
+  if (payloadType == PAYLOAD_TYPE_CONTROL) {
+    if (handleControlDiscoverResponse(payload, payloadLen, rssi, snr)) {
+      return false;
+    }
+  }
+  if (payloadType == PAYLOAD_TYPE_ADVERT) {
+    if (identityInitialized && payloadLen >= PUB_KEY_SIZE && memcmp(payload, myPublicKey, PUB_KEY_SIZE) == 0) {
+      Serial.println("\n--------------------------------------------------------");
+      Serial.println("[LoRa RX] Pagautas mūsų pačių ADVERT aidas iš kartotuvo. Ignoruojama.");
+      return false;
+    }
+    recordAdvertIfRepeater(payload, payloadLen, rssi, snr, pathHopCount);
+  }
+
+  // --------------------------------------------------------------------------
   // 1. FILTRUOJAME MŪSŲ PAČIŲ AIDĄ IR SVETIMAS UŽKLAUSAS IŠ ETERIO:
   // --------------------------------------------------------------------------
   // A) Jei src_hash == myNodeHash: tai yra mūsų pačių ką tik išsiųstas paketas,
   //    kurį kartotuvas retransliavo atgal į eterį. Mes jį jau užregistravome kaip TX.
-  if (payloadLen >= 2 && payload[1] == myNodeHash) {
+  if (payloadType != PAYLOAD_TYPE_ADVERT && payloadType != PAYLOAD_TYPE_CONTROL && payloadLen >= 2 && payload[1] == myNodeHash) {
     Serial.println("\n--------------------------------------------------------");
     Serial.printf("[LoRa RX] Pagautas mūsų pačių mazgo (0x%02X) paketo aidas iš kartotuvo. Ignoruojama.\n", myNodeHash);
     return false;
@@ -1415,6 +1908,8 @@ bool processIncomingPacket(uint8_t expectedSenderHash, WaitTarget waitTarget) {
     }
 
     if (matchedIdx >= 0) {
+      recordHeardRepeater(monitoredNodes[matchedIdx].pubKey, PUB_KEY_SIZE, monitoredRepeaters[matchedIdx].name.c_str(),
+                          rssi, snr, pathHopCount, false, false, 0.0f);
       rawRxDoc["sender_name"] = monitoredRepeaters[matchedIdx].name;
       rawRxDoc["sender_public_key"] = monitoredRepeaters[matchedIdx].public_id;
       rawRxDoc["my_public_key"] = MY_PUBKEY_HEX;

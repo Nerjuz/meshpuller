@@ -2483,6 +2483,36 @@ $isLoggedIn = isAdminLoggedIn();
                             </label>
                         </div>
 
+                        <div id="editBotDistanceSection" style="display: none; margin: 10px 0 4px 0; padding: 12px; background: rgba(0, 210, 255, 0.06); border: 1px solid rgba(0, 210, 255, 0.28); border-radius: var(--radius-md); flex-direction: column; gap: 10px;">
+                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                                <div>
+                                    <div style="font-size: 0.84rem; font-weight: 600; color: #ffffff;">📍 Kartotuvų (R) priskyrimas pagal atstumą</div>
+                                    <div style="font-size: 0.71rem; color: var(--text-dim); margin-top: 2px;">Priskiria šiam botui visus kartotuvus, patenkančius į nurodytą spindulį (km). Mazgai su <code>🔒 Užrakinti boto priskyrimą</code> nekeičiami.</div>
+                                </div>
+                                <button type="button" class="btn btn-secondary btn-sm" id="btnToggleBotDistancePanel" onclick="toggleBotDistanceAssignPanel()" style="white-space: nowrap;">
+                                    <span>📍 Priskirti pagal atstumą</span>
+                                </button>
+                            </div>
+
+                            <div id="editBotDistancePanel" style="display: none; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
+                                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                    <label for="editBotAssignRadiusKm" style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 0; white-space: nowrap;">Atstumo spindulys (km):</label>
+                                    <input type="number" id="editBotAssignRadiusKm" class="form-control" min="0.1" max="5000" step="any" value="30" placeholder="pvz. 30" style="width: 110px; font-family: var(--font-mono); font-weight: 700; text-align: center;">
+                                    <button type="button" class="btn btn-sm" id="btnConfirmAssignByDistance" onclick="assignActiveEditBotRepeatersByDistance()" style="white-space: nowrap;">
+                                        <span>✅ Priskirti kartotuvus</span>
+                                    </button>
+                                </div>
+                                <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px;">
+                                    <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.72rem;" onclick="setEditBotAssignRadius(10)">10 km</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.72rem;" onclick="setEditBotAssignRadius(25)">25 km</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.72rem;" onclick="setEditBotAssignRadius(50)">50 km</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.72rem;" onclick="setEditBotAssignRadius(80)">80 km</button>
+                                    <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.72rem;" onclick="setEditBotAssignRadius(100)">100 km</button>
+                                </div>
+                                <div id="editBotDistanceFeedback" style="font-size: 0.75rem; margin-top: 8px; color: var(--text-muted); display: none;"></div>
+                            </div>
+                        </div>
+
                         <div id="editBotResetSection" style="display: none; margin: 10px 0 4px 0; padding: 12px; background: rgba(255, 193, 7, 0.06); border: 1px solid rgba(255, 193, 7, 0.28); border-radius: var(--radius-md); align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
                             <div>
                                 <div style="font-size: 0.84rem; font-weight: 600; color: #ffffff;">⚡ Šio boto kartotuvų eilė ir klaidos</div>
@@ -3859,6 +3889,12 @@ $isLoggedIn = isAdminLoggedIn();
             document.getElementById('editBotEnabled').checked = true;
             const resetSec = document.getElementById('editBotResetSection');
             if (resetSec) resetSec.style.display = 'none';
+            const distSec = document.getElementById('editBotDistanceSection');
+            if (distSec) distSec.style.display = 'none';
+            const distPanel = document.getElementById('editBotDistancePanel');
+            if (distPanel) distPanel.style.display = 'none';
+            const distFb = document.getElementById('editBotDistanceFeedback');
+            if (distFb) { distFb.style.display = 'none'; distFb.innerText = ''; }
 
             openModal('editBotModal');
             updateDocumentTitle();
@@ -3895,9 +3931,186 @@ $isLoggedIn = isAdminLoggedIn();
             document.getElementById('editBotEnabled').checked = (bot.enabled == 1 || bot.enabled === true);
             const resetSec = document.getElementById('editBotResetSection');
             if (resetSec) resetSec.style.display = 'flex';
+            const distSec = document.getElementById('editBotDistanceSection');
+            if (distSec) distSec.style.display = 'flex';
+            const distPanel = document.getElementById('editBotDistancePanel');
+            if (distPanel) distPanel.style.display = 'none';
+            const distFb = document.getElementById('editBotDistanceFeedback');
+            if (distFb) { distFb.style.display = 'none'; distFb.innerText = ''; }
 
             openModal('editBotModal');
             updateDocumentTitle();
+        }
+
+        function toggleBotDistanceAssignPanel() {
+            const panel = document.getElementById('editBotDistancePanel');
+            if (!panel) return;
+            const isOpen = panel.style.display !== 'none';
+            panel.style.display = isOpen ? 'none' : 'block';
+            if (!isOpen) {
+                const input = document.getElementById('editBotAssignRadiusKm');
+                if (input) {
+                    input.focus();
+                    input.select();
+                }
+            }
+        }
+
+        function setEditBotAssignRadius(km) {
+            const input = document.getElementById('editBotAssignRadiusKm');
+            if (input) input.value = String(km);
+        }
+
+        async function assignActiveEditBotRepeatersByDistance() {
+            const botId = (document.getElementById('editBotOriginalId')?.value || activeEditBotId || '').trim().toUpperCase();
+            if (!botId) {
+                showToast('Pirmiausia išsaugokite botą!', 'error');
+                return;
+            }
+
+            const latRaw = (document.getElementById('editBotLat')?.value || '').trim();
+            const lonRaw = (document.getElementById('editBotLon')?.value || '').trim();
+            const radiusRaw = (document.getElementById('editBotAssignRadiusKm')?.value || '').trim();
+            const radiusKm = parseFloat(radiusRaw);
+
+            if (isNaN(radiusKm) || radiusKm <= 0) {
+                showToast('Įveskite teigiamą atstumo spindulį kilometrais (pvz. 30)!', 'error');
+                document.getElementById('editBotAssignRadiusKm')?.focus();
+                return;
+            }
+
+            const lat = latRaw !== '' ? parseFloat(latRaw) : null;
+            const lon = lonRaw !== '' ? parseFloat(lonRaw) : null;
+            if (lat === null || lon === null || isNaN(lat) || isNaN(lon) || (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001)) {
+                showToast('Įveskite boto GPS koordinates (platumą ir ilgumą), kad būtų galima apskaičiuoti atstumą!', 'error');
+                document.getElementById('editBotLat')?.focus();
+                return;
+            }
+
+            const btn = document.getElementById('btnConfirmAssignByDistance');
+            const fb = document.getElementById('editBotDistanceFeedback');
+            const origHtml = btn ? btn.innerHTML : '';
+
+            try {
+                if (btn) {
+                    btn.disabled = true;
+                    btn.innerHTML = '<span>⏳ Skaičiuojama...</span>';
+                }
+
+                // 1. Pirmiausia patikriname (dry_run), kiek kartotuvų patenka į spindulį ir kiek yra užrakintų
+                const previewRes = await fetch('api.php?action=assign_bot_repeaters_by_distance', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        bot_id: botId,
+                        radius_km: radiusKm,
+                        latitude: lat,
+                        longitude: lon,
+                        dry_run: true
+                    })
+                });
+                const previewData = await previewRes.json();
+                if (!previewData.success) {
+                    throw new Error(previewData.error || 'Nepavyko apskaičiuoti kartotuvų pagal atstumą');
+                }
+
+                const matchedTotal = parseInt(previewData.matched_total || 0, 10);
+                const toAssign = parseInt(previewData.assigned_count || 0, 10);
+                const alreadyAssigned = parseInt(previewData.already_assigned_count || 0, 10);
+                const lockedSkipped = parseInt(previewData.locked_skipped_count || 0, 10);
+
+                if (matchedTotal === 0) {
+                    const msg = `Spindulyje ${radiusKm} km aplink botą '${botId}' nerasta jokių kartotuvų su GPS koordinatėmis.`;
+                    if (fb) {
+                        fb.style.display = 'block';
+                        fb.style.color = '#ffa502';
+                        fb.innerText = 'ℹ️ ' + msg;
+                    }
+                    showToast(msg, 'info');
+                    return;
+                }
+
+                if (toAssign === 0) {
+                    const msg = `Spindulyje ${radiusKm} km rasta ${matchedTotal} kartotuvų, bet nė vieno keisti nereikia (jau priskirti '${botId}': ${alreadyAssigned}, 🔒 užrakinti: ${lockedSkipped}).`;
+                    if (fb) {
+                        fb.style.display = 'block';
+                        fb.style.color = 'var(--accent-cyan)';
+                        fb.innerText = 'ℹ️ ' + msg;
+                    }
+                    showToast(msg, 'info');
+                    return;
+                }
+
+                const itemsToAssign = (previewData.items || []).filter(it => it.status === 'will_assign');
+                const previewLines = itemsToAssign.slice(0, 10).map(it =>
+                    `  • ${it.node_name} (${it.distance_km} km): ${it.old_bot_id || '-'} → ${botId}`
+                );
+                if (itemsToAssign.length > 10) {
+                    previewLines.push(`  ... ir dar ${itemsToAssign.length - 10} vnt.`);
+                }
+
+                const confirmMsg =
+                    `Priskirti kartotuvus botui '${botId}' (${radiusKm} km spinduliu)?\n\n` +
+                    `• Iš viso spindulyje rasta R: ${matchedTotal}\n` +
+                    `• Bus priskirta botui '${botId}': ${toAssign}\n` +
+                    `• Jau priklausė '${botId}': ${alreadyAssigned}\n` +
+                    `• 🔒 Užrakinti (nebus keičiami): ${lockedSkipped}\n\n` +
+                    `Keičiami kartotuvai:\n${previewLines.join('\n')}`;
+
+                if (!confirm(confirmMsg)) {
+                    return;
+                }
+
+                if (btn) {
+                    btn.innerHTML = '<span>⏳ Priskiriama...</span>';
+                }
+
+                // 2. Vykdome priskyrimą
+                const applyRes = await fetch('api.php?action=assign_bot_repeaters_by_distance', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        bot_id: botId,
+                        radius_km: radiusKm,
+                        latitude: lat,
+                        longitude: lon,
+                        dry_run: false
+                    })
+                });
+                const applyData = await applyRes.json();
+                if (!applyData.success) {
+                    throw new Error(applyData.error || 'Nepavyko priskirti kartotuvų');
+                }
+
+                const doneMsg = applyData.message || `Priskirta ${applyData.assigned_count} kartotuvų!`;
+                if (fb) {
+                    fb.style.display = 'block';
+                    fb.style.color = 'var(--accent-green)';
+                    fb.innerText = '✅ ' + doneMsg;
+                }
+                showToast(doneMsg, 'success');
+
+                await loadBots();
+                await loadStats();
+                if (currentTab === 'nodes') {
+                    await loadNodes(nodesPage);
+                } else if (currentTab === 'tools') {
+                    await loadNodeQueue();
+                }
+            } catch (err) {
+                console.error('Klaida priskiriant kartotuvus pagal atstumą:', err);
+                if (fb) {
+                    fb.style.display = 'block';
+                    fb.style.color = 'var(--accent-red)';
+                    fb.innerText = '❌ ' + err.message;
+                }
+                showToast(err.message, 'error');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = origHtml;
+                }
+            }
         }
 
         async function handleSaveBot(e) {

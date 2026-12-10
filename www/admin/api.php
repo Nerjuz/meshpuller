@@ -606,6 +606,54 @@ if ($action === 'delete_bot') {
     exit;
 }
 
+// Kartotuvų (R) priskyrimas botui pagal atstumo spindulį (km), neliečiant užrakintų (is_bot_locked)
+if ($action === 'assign_bot_repeaters_by_distance') {
+    if ($method !== 'POST') {
+        http_response_code(405);
+        echo json_encode(['success' => false, 'error' => 'Metodas nepalaikomas']);
+        exit;
+    }
+
+    $rawInput = file_get_contents('php://input');
+    $data = json_decode($rawInput, true) ?: $_POST;
+
+    $botId = strtoupper(substr(trim((string)($data['bot_id'] ?? '')), 0, 32));
+    $radiusKm = isset($data['radius_km']) && is_numeric($data['radius_km']) ? (float)$data['radius_km'] : 0.0;
+    $lat = (isset($data['latitude']) && $data['latitude'] !== '' && is_numeric($data['latitude'])) ? (float)$data['latitude'] : null;
+    $lon = (isset($data['longitude']) && $data['longitude'] !== '' && is_numeric($data['longitude'])) ? (float)$data['longitude'] : null;
+    $dryRun = !empty($data['dry_run']);
+
+    if ($botId === '') {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Nenurodytas boto identifikatorius (bot_id)']);
+        exit;
+    }
+    if ($radiusKm <= 0) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'Įveskite teigiamą atstumo spindulį (km)']);
+        exit;
+    }
+
+    try {
+        $res = $repository->assignRepeatersByDistance($botId, $radiusKm, $lat, $lon, $dryRun);
+        $msg = $dryRun
+            ? "Spindulyje {$res['radius_km']} km rasta {$res['matched_total']} kartotuvų: bus priskirta {$res['assigned_count']}, jau priskirta {$res['already_assigned_count']}, užrakinta (praleista) {$res['locked_skipped_count']}."
+            : "Botui '{$botId}' ({$res['radius_km']} km spinduliu) sėkmingai priskirta {$res['assigned_count']} kartotuvų (jau priskirta: {$res['already_assigned_count']}, užrakinta ir nekeista: {$res['locked_skipped_count']}).";
+
+        echo json_encode(array_merge([
+            'success' => true,
+            'message' => $msg,
+        ], $res), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    } catch (\InvalidArgumentException $e) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    } catch (\Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+    }
+    exit;
+}
+
 // Telemetrijos įrašų sąrašas su filtrais
 if ($action === 'telemetry') {
     $filters = [

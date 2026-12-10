@@ -54,4 +54,16 @@ interface BotRepositoryInterface
      * Jei botų su GPS koordinatėmis nėra, grąžina null
      */
     public function findClosestBot(float $latitude, float $longitude, bool $onlyEnabled = true): ?array;
+
+    /**
+     * Priskiria visus kartotuvus (R), patenkančius į nurodyto spindulio (km) atstumą nuo boto GPS,
+     * šiam botui. Mazgai su pažymėtu is_bot_locked (užrakintu priskyrimu) neliečiami.
+     */
+    public function assignRepeatersByDistance(
+        string $botId,
+        float $radiusKm,
+        ?float $overrideLat = null,
+        ?float $overrideLon = null,
+        bool $dryRun = false
+    ): array;
 }

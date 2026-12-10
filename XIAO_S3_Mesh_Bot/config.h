@@ -104,6 +104,7 @@ extern unsigned long TELEMETRY_REQUEST_INTERVAL_MS;
 extern uint8_t PATH_HASH_BITS;
 extern bool ENABLE_SCOPE;
 extern String SCOPE_NAME;
+extern int8_t LORA_TX_POWER_DBM;
 
 // 4. Telemetrijos Duomenų Filtrai (Įjungti/Išjungti duomenų laukus iš siunčiamo
 // JSON)
@@ -131,7 +132,9 @@ extern TelemetrySettings settings; // Nustatymų objektas
 #define LORA_SF 8    // Spreading Factor (MeshCore standartas SF8 arba SF10)
 #define LORA_CR 8    // Coding Rate 4/8 (MeshCore EU regionui)
 #define LORA_SYNC_WORD 0x12  // SX1262 LoRa Sync Word (0x12 Private / MeshCore)
-#define LORA_TX_POWER 22     // dBm (Seeed Wio-SX1262 max 22 dBm)
+#define LORA_TX_POWER 22     // Numatytoji galia dBm (Seeed Wio-SX1262 max 22 dBm)
+#define MIN_LORA_TX_POWER 0  // Minimali leidžiama TX galia per Web UI sliderį (dBm)
+#define MAX_LORA_TX_POWER 22 // Maksimali leidžiama TX galia per Web UI sliderį (dBm)
 #define LORA_PREAMBLE_LEN 16 // MeshCore naudoja 16
 
 // ================================================================================

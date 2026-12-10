@@ -21,6 +21,7 @@
 #define PUB_KEY_SIZE    32
 #define PRV_KEY_SIZE    64
 #define SEED_SIZE       32
+#define SIGNATURE_SIZE  64
 
 class MeshCrypto {
 public:
@@ -32,6 +33,12 @@ public:
   // 2. Apskaičiuoja ECDH Curve25519 bendrą raktą (Shared Secret)
   static void calcSharedSecret(uint8_t sharedSecret[32], const uint8_t otherPubKey[32], const uint8_t myPrvKey[64]) {
     ed25519_key_exchange(sharedSecret, otherPubKey, myPrvKey);
+  }
+
+  // 2b. Pasirašo duomenis Ed25519 privačiu raktu (64 baitų parašas, pvz. ADVERT paketui)
+  static void sign(uint8_t signature[SIGNATURE_SIZE], const uint8_t* message, size_t messageLen,
+                   const uint8_t pubKey[PUB_KEY_SIZE], const uint8_t prvKey[PRV_KEY_SIZE]) {
+    ed25519_sign(signature, message, messageLen, pubKey, prvKey);
   }
 
   // 3. AES-128 ECB šifravimas su 16 baitų nulinio papildymo (zero-pad)

@@ -547,6 +547,16 @@ class RawPacketRepository implements
         return $this->botRepo->findClosestBot($latitude, $longitude, $onlyEnabled);
     }
 
+    public function assignRepeatersByDistance(
+        string $botId,
+        float $radiusKm,
+        ?float $overrideLat = null,
+        ?float $overrideLon = null,
+        bool $dryRun = false
+    ): array {
+        return $this->botRepo->assignRepeatersByDistance($botId, $radiusKm, $overrideLat, $overrideLon, $dryRun);
+    }
+
     // =========================================================================
     // 🌐 API LOG REPOSITORY
     // =========================================================================

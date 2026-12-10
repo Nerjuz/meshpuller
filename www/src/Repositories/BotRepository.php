@@ -429,4 +429,140 @@ SQL;
 
         return $closestBot;
     }
+
+    /**
+     * Priskiria visus kartotuvus (R), patenkančius į nurodyto spindulio (km) atstumą nuo boto GPS koordinačių,
+     * šiam botui. Kartotuvai su pažymėtu „Užrakinti boto priskyrimą“ (is_bot_locked = 1/true) NIEKADA nekeičiami.
+     */
+    public function assignRepeatersByDistance(
+        string $botId,
+        float $radiusKm,
+        ?float $overrideLat = null,
+        ?float $overrideLon = null,
+        bool $dryRun = false
+    ): array {
+        $cleanId = strtoupper(substr(trim($botId), 0, 32));
+        if ($cleanId === '') {
+            throw new \InvalidArgumentException('Nenurodytas boto identifikatorius (bot_id).');
+        }
+        if ($radiusKm <= 0 || $radiusKm > 20000) {
+            throw new \InvalidArgumentException('Atstumo spindulys (km) turi būti teigiamas skaičius.');
+        }
+
+        $bot = $this->getBotById($cleanId);
+        $botLat = ($overrideLat !== null) ? $overrideLat : (($bot !== null && $bot['latitude'] !== null && $bot['latitude'] !== '') ? (float)$bot['latitude'] : null);
+        $botLon = ($overrideLon !== null) ? $overrideLon : (($bot !== null && $bot['longitude'] !== null && $bot['longitude'] !== '') ? (float)$bot['longitude'] : null);
+
+        if ($botLat === null || $botLon === null || (abs($botLat) < 0.0001 && abs($botLon) < 0.0001)) {
+            throw new \InvalidArgumentException("Botui '{$cleanId}' nenustatytos GPS koordinatės (platuma ir ilguma). Pirmiausia įveskite boto koordinates.");
+        }
+
+        $driver = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $repCond = ($driver === 'pgsql') ? 'is_repeater = true' : 'is_repeater = 1';
+
+        $stmt = $this->pdo->query("
+            SELECT id, public_key, node_id, node_name, bot_id, is_bot_locked, last_path, latitude, longitude
+            FROM nodes
+            WHERE {$repCond}
+              AND latitude IS NOT NULL
+              AND longitude IS NOT NULL
+        ");
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+
+        $matchedItems = [];
+        $toUpdateRows = [];
+        $lockedSkippedCount = 0;
+        $alreadyAssignedCount = 0;
+
+        foreach ($rows as $row) {
+            $nLat = (float)$row['latitude'];
+            $nLon = (float)$row['longitude'];
+            if (abs($nLat) < 0.0001 && abs($nLon) < 0.0001) {
+                continue;
+            }
+
+            // Haversine formulė (atstumas km)
+            $earthRadius = 6371.0;
+            $dLat = deg2rad($nLat - $botLat);
+            $dLon = deg2rad($nLon - $botLon);
+            $a = sin($dLat / 2) * sin($dLat / 2) +
+                 cos(deg2rad($botLat)) * cos(deg2rad($nLat)) *
+                 sin($dLon / 2) * sin($dLon / 2);
+            $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
+            $distanceKm = $earthRadius * $c;
+
+            if ($distanceKm > $radiusKm) {
+                continue;
+            }
+
+            $isLocked = !empty($row['is_bot_locked']) && $row['is_bot_locked'] !== 'f';
+            $oldBotId = strtoupper(trim((string)($row['bot_id'] ?? '')));
+            $sameBot = ($oldBotId === $cleanId);
+
+            $status = 'will_assign';
+            if ($isLocked) {
+                $status = 'locked_skipped';
+                $lockedSkippedCount++;
+            } elseif ($sameBot) {
+                $status = 'already_assigned';
+                $alreadyAssignedCount++;
+            } else {
+                $toUpdateRows[] = $row;
+            }
+
+            $matchedItems[] = [
+                'id'          => (int)$row['id'],
+                'node_id'     => (string)($row['node_id'] ?? ''),
+                'node_name'   => (string)($row['node_name'] ?? $row['node_id'] ?? ('#' . $row['id'])),
+                'old_bot_id'  => $oldBotId,
+                'distance_km' => round($distanceKm, 2),
+                'is_locked'   => $isLocked,
+                'status'      => $status,
+            ];
+        }
+
+        usort($matchedItems, static fn(array $x, array $y): int => $x['distance_km'] <=> $y['distance_km']);
+
+        $assignedCount = count($toUpdateRows);
+        if (!$dryRun && $assignedCount > 0) {
+            $lockGuard = ($driver === 'pgsql')
+                ? '(is_bot_locked = false OR is_bot_locked IS NULL)'
+                : '(is_bot_locked = 0 OR is_bot_locked IS NULL)';
+
+            $updStmt = $this->pdo->prepare("
+                UPDATE nodes
+                SET bot_id = :new_bot,
+                    last_path = :new_path
+                WHERE id = :id
+                  AND {$lockGuard}
+            ");
+
+            $actuallyUpdated = 0;
+            foreach ($toUpdateRows as $r) {
+                $oldPath = ($r['last_path'] !== null) ? strtoupper(trim((string)$r['last_path'])) : null;
+                $newPath = ($oldPath === 'FLOOD') ? 'FLOOD' : null;
+                if ($updStmt->execute([
+                    ':new_bot'  => $cleanId,
+                    ':new_path' => $newPath,
+                    ':id'       => (int)$r['id'],
+                ]) && $updStmt->rowCount() > 0) {
+                    $actuallyUpdated++;
+                }
+            }
+            $assignedCount = $actuallyUpdated;
+        }
+
+        return [
+            'bot_id'                 => $cleanId,
+            'latitude'               => $botLat,
+            'longitude'              => $botLon,
+            'radius_km'              => round($radiusKm, 2),
+            'dry_run'                => $dryRun,
+            'matched_total'          => count($matchedItems),
+            'assigned_count'         => $assignedCount,
+            'already_assigned_count' => $alreadyAssignedCount,
+            'locked_skipped_count'   => $lockedSkippedCount,
+            'items'                  => $matchedItems,
+        ];
+    }
 }

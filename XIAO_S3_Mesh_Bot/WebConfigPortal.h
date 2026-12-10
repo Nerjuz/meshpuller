@@ -28,6 +28,7 @@ unsigned long TELEMETRY_REQUEST_INTERVAL_MS = DEFAULT_TELEMETRY_REQUEST_INTERVAL
 uint8_t PATH_HASH_BITS = DEFAULT_PATH_HASH_BITS;
 bool ENABLE_SCOPE = DEFAULT_ENABLE_SCOPE;
 String SCOPE_NAME = DEFAULT_SCOPE_NAME;
+int8_t LORA_TX_POWER_DBM = LORA_TX_POWER;
 
 // Web serverio ir DNS serverio objektai (Portas 80 ir Captive Portal DNS 53)
 WebServer webServer(80);
@@ -55,6 +56,12 @@ inline void stopWebConfigAP() {
 
 // Pirmyn deklaruojame pagrindinio kodo funkcijas
 void generateSelfIdentity();
+bool sendMeshCoreAdvert(bool flood, String& outName, String& outError, size_t& outPacketLen, uint8_t& outHeader);
+bool applyLoRaTxPower(int8_t dbm);
+size_t getHeardRepeatersCount();
+bool scanNearbyRepeaters(unsigned long listenMs, uint32_t& outNewResponses, String& outError);
+void serializeHeardRepeatersJson(String& outJson, bool scanned, uint32_t discoverReplies, const char* errorMsg);
+extern bool loraInitialized;
 
 // ================================================================================
 // 🛠️ PAGALBINĖS HEKSADECIMALIOS FUNKCIJOS
@@ -108,8 +115,19 @@ inline void initConfigNVS() {
     PATH_HASH_BITS = prefs.getUChar("path_bits", DEFAULT_PATH_HASH_BITS);
     ENABLE_SCOPE = prefs.getBool("en_scope", DEFAULT_ENABLE_SCOPE);
     SCOPE_NAME = prefs.getString("scope_name", DEFAULT_SCOPE_NAME);
+    LORA_TX_POWER_DBM = (int8_t)prefs.getChar("tx_power", (int8_t)LORA_TX_POWER);
     prefs.end();
-    Serial.println("[NVS] Nustatymai sėkmingai užkrauti iš vidinės flash atminties.");
+
+    // Apsauginė ribų patikra užkrovus iš NVS
+    if (LORA_TX_POWER_DBM < MIN_LORA_TX_POWER) LORA_TX_POWER_DBM = MIN_LORA_TX_POWER;
+    if (LORA_TX_POWER_DBM > MAX_LORA_TX_POWER) LORA_TX_POWER_DBM = MAX_LORA_TX_POWER;
+    if (PATH_HASH_BITS != 8 && PATH_HASH_BITS != 16 && PATH_HASH_BITS != 24) PATH_HASH_BITS = DEFAULT_PATH_HASH_BITS;
+    if (TELEMETRY_REQUEST_INTERVAL_MS < 5000UL) TELEMETRY_REQUEST_INTERVAL_MS = DEFAULT_TELEMETRY_REQUEST_INTERVAL_MS;
+    if (REPEATER_REPLY_TIMEOUT_MS < 1000UL) REPEATER_REPLY_TIMEOUT_MS = DEFAULT_REPEATER_REPLY_TIMEOUT_MS;
+    if (REPEATER_REMOTE_REPLY_TIMEOUT_MS < 1000UL) REPEATER_REMOTE_REPLY_TIMEOUT_MS = DEFAULT_REPEATER_REMOTE_REPLY_TIMEOUT_MS;
+
+    Serial.printf("[NVS] Nustatymai sėkmingai užkrauti iš NVS (BOT_ID='%s', TX=%d dBm, Scope=%s).\n",
+                  BOT_ID.c_str(), (int)LORA_TX_POWER_DBM, ENABLE_SCOPE ? "ON" : "OFF");
     return;
   }
 
@@ -117,8 +135,11 @@ inline void initConfigNVS() {
 }
 
 inline bool saveConfigToNVS() {
+  if (LORA_TX_POWER_DBM < MIN_LORA_TX_POWER) LORA_TX_POWER_DBM = MIN_LORA_TX_POWER;
+  if (LORA_TX_POWER_DBM > MAX_LORA_TX_POWER) LORA_TX_POWER_DBM = MAX_LORA_TX_POWER;
+
   Preferences prefs;
-  if (!prefs.begin("meshbot", false)) { // Read-write
+  if (!prefs.begin("meshbot", false)) { // Read-write (NVS skirsnis išlieka po perkrovimo ir perflašinimo)
     Serial.println("[NVS Klaida] Nepavyko atidaryti NVS įrašymui!");
     return false;
   }
@@ -136,8 +157,10 @@ inline bool saveConfigToNVS() {
   prefs.putUChar("path_bits", PATH_HASH_BITS);
   prefs.putBool("en_scope", ENABLE_SCOPE);
   prefs.putString("scope_name", SCOPE_NAME);
+  prefs.putChar("tx_power", LORA_TX_POWER_DBM);
   prefs.end();
-  Serial.println("[NVS] Visi nustatymai sėkmingai išsaugoti į NVS.");
+  Serial.printf("[NVS] Visi nustatymai sėkmingai išsaugoti į ESP32 NVS (BOT_ID='%s', TX=%d dBm).\n",
+                BOT_ID.c_str(), (int)LORA_TX_POWER_DBM);
   return true;
 }
 
@@ -161,6 +184,8 @@ inline void resetConfigNVS() {
   PATH_HASH_BITS = DEFAULT_PATH_HASH_BITS;
   ENABLE_SCOPE = DEFAULT_ENABLE_SCOPE;
   SCOPE_NAME = DEFAULT_SCOPE_NAME;
+  LORA_TX_POWER_DBM = LORA_TX_POWER;
+  applyLoRaTxPower(LORA_TX_POWER_DBM);
   Serial.println("[NVS] Nustatymai atstatyti į pradines config.h reikšmes.");
 }
 
@@ -523,6 +548,76 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
     }
     input[type="checkbox"] { display: none; }
 
+    .range-slider {
+      width: 100%;
+      padding: 0;
+      height: 8px;
+      border-radius: 999px;
+      background: #1e293b;
+      accent-color: var(--cyan);
+      cursor: pointer;
+    }
+    .tx-power-box {
+      background: var(--card-inner);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-top: 14px;
+    }
+    .tx-presets {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .rep-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .rep-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 11px 14px;
+      background: var(--card-inner);
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+    }
+    .rep-item.direct {
+      border-left: 3px solid var(--green);
+    }
+    .rep-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      background: rgba(255,255,255,0.06);
+      color: var(--text-muted);
+      border: 1px solid var(--card-border);
+    }
+    .rep-badge.green {
+      background: rgba(34, 197, 94, 0.14);
+      border-color: rgba(34, 197, 94, 0.35);
+      color: #4ade80;
+    }
+    .rep-badge.cyan {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.35);
+      color: var(--cyan);
+    }
+    .rep-badge.amber {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.35);
+      color: #fbbf24;
+    }
+
     .actions-bar {
       display: flex;
       justify-content: flex-end;
@@ -679,7 +774,96 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div id="connectAlert" class="alert"></div>
     </div>
 
-    <!-- KORTELĖ 2: BOTO IR PERIODIŠKUMO NUSTATYMAI -->
+    <!-- KORTELĖ 2: LORA ADVERT TRANSLIAVIMAS (MESHCORE) -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">
+          <span>📡 MeshCore Advert Transliavimas</span>
+        </div>
+        <div class="chip" id="chipLora"><span class="dot"></span> <span id="chipLoraText">LoRa: Tikrinama...</span></div>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px; padding:12px 14px; background:var(--card-inner); border:1px solid var(--card-border); border-radius:10px;">
+        <div>
+          <div style="font-size:0.74rem; color:var(--text-muted); text-transform:uppercase; font-weight:700;">Boto vardas tinkle (Advert Name)</div>
+          <div style="font-size:1.05rem; font-weight:700; color:var(--cyan); margin-top:2px; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;" id="advertNamePreview">MeshPuller KLP</div>
+        </div>
+        <div style="font-size:0.78rem; color:var(--text-dim); max-width:420px;">
+          <b>Paprastas Advert (Zero-Hop)</b> girdimas tik tiesioginiams kaimynams be persiuntimo.<br>
+          <b>Flood Advert</b> platinamas per visą MeshCore tinklą (per kartotuvus).
+        </div>
+      </div>
+
+      <div style="display:flex; gap:12px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-secondary" id="btnSendDirectAdvert" onclick="sendAdvert('direct')" style="flex:1; min-width:210px; justify-content:center;">
+          <span>📡 Siųsti Paprastą Advert (Zero-Hop)</span>
+        </button>
+        <button type="button" class="btn" id="btnSendFloodAdvert" onclick="sendAdvert('flood')" style="flex:1; min-width:210px; justify-content:center;">
+          <span>🌊 Siųsti Flood Advert</span>
+        </button>
+      </div>
+
+      <div id="advertAlert" class="alert"></div>
+
+      <!-- TX Galios valdymo slankiklis (0 - 22 dBm) -->
+      <div class="tx-power-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <div>
+            <div style="font-size:0.84rem; font-weight:700; color:#fff;">⚡ LoRa Siuntimo (TX) Galia</div>
+            <div style="font-size:0.74rem; color:var(--text-dim);">SX1262 galia nuo 0 iki 22 dBm (maksimali). Išsaugoma ESP32 NVS atmintyje.</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="chip online" id="txPowerBadge" style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:0.86rem;">22 dBm</span>
+            <button type="button" class="btn btn-success btn-sm" id="btnSaveTxPower" onclick="applyAndSaveTxPower()">
+              <span>💾 Taikyti ir išsaugoti</span>
+            </button>
+          </div>
+        </div>
+        <input type="range" id="LORA_TX_POWER_DBM" class="range-slider" min="0" max="22" step="1" value="22" oninput="onTxPowerInput(this.value)">
+        <div style="display:flex; justify-content:space-between; font-size:0.72rem; color:var(--text-dim); margin-top:4px; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
+          <span>0 dBm</span>
+          <span>6 dBm</span>
+          <span>12 dBm</span>
+          <span>17 dBm</span>
+          <span>22 dBm (MAX)</span>
+        </div>
+        <div class="tx-presets">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="setTxPowerPreset(10)">10 dBm</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="setTxPowerPreset(14)">14 dBm</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="setTxPowerPreset(17)">17 dBm</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="setTxPowerPreset(20)">20 dBm</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="setTxPowerPreset(22)">22 dBm (MAX)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- KORTELĖ 2b: APLINKINIAI KARTOTUVAI (R) IR SIGNALO STIPRUMAS -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">
+          <span>🛰️ Aplinkiniai Kartotuvai (R) ir Signalo Stiprumas</span>
+        </div>
+        <div class="chip" id="chipHeardR">Matyta R: <strong id="heardRCount" style="color:var(--cyan);">0</strong></div>
+      </div>
+
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:12px;">
+        Rodo visus aplinkinius kartotuvus (R), kuriuos botas mato eteryje (iš <code>ADVERT</code> / atsakymų) arba suranda aktyvia <b>Zero-Hop Node Discovery</b> paieška su jų signalo stiprumu (RSSI / SNR).
+      </div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <button type="button" class="btn" id="btnScanRepeaters" onclick="scanNearbyR()" style="flex:1; min-width:210px; justify-content:center;">
+          <span>🔍 Skenuoti aplinkinius R (4.5 s)</span>
+        </button>
+        <button type="button" class="btn btn-secondary" id="btnLoadRepeaters" onclick="loadHeardR()" style="flex:1; min-width:180px; justify-content:center;">
+          <span>📋 Rodyti matytus R</span>
+        </button>
+      </div>
+
+      <div id="repeatersAlert" class="alert"></div>
+      <div id="repeatersList" class="rep-list" style="display:none;"></div>
+    </div>
+
+    <!-- KORTELĖ 3: BOTO IR PERIODIŠKUMO NUSTATYMAI -->
     <div class="card">
       <div class="card-header">
         <div class="card-title">
@@ -842,6 +1026,285 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
       }
     }
 
+    function updateAdvertNamePreview(botIdVal) {
+      const el = document.getElementById('advertNamePreview');
+      if (!el) return;
+      const cleanId = String(botIdVal || '').trim();
+      el.innerText = cleanId ? `MeshPuller ${cleanId}` : 'MeshPuller';
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function onTxPowerInput(val) {
+      const dbm = Math.max(0, Math.min(22, parseInt(val, 10) || 0));
+      const badge = document.getElementById('txPowerBadge');
+      if (badge) {
+        badge.innerText = dbm >= 22 ? `${dbm} dBm (MAX)` : `${dbm} dBm`;
+      }
+    }
+
+    function setTxPowerPreset(dbm) {
+      const slider = document.getElementById('LORA_TX_POWER_DBM');
+      if (slider) {
+        slider.value = dbm;
+        onTxPowerInput(dbm);
+      }
+    }
+
+    async function applyAndSaveTxPower() {
+      const slider = document.getElementById('LORA_TX_POWER_DBM');
+      const btn = document.getElementById('btnSaveTxPower');
+      if (!slider) return;
+      const dbm = Math.max(0, Math.min(22, parseInt(slider.value, 10) || 0));
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> <span>Saugoma...</span>';
+      }
+      try {
+        const res = await fetch('/api/tx_power', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ tx_power: dbm })
+        });
+        const data = await res.json();
+        if (data.success) {
+          slider.value = data.tx_power;
+          onTxPowerInput(data.tx_power);
+          showToast(data.message || `TX galia nustatyta į ${data.tx_power} dBm ir išsaugota NVS!`, 'success');
+        } else {
+          showToast(data.error || 'Nepavyko išsaugoti TX galios', 'error');
+        }
+      } catch (err) {
+        showToast('Tinklo klaida: ' + err.message, 'error');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<span>💾 Taikyti ir išsaugoti</span>';
+        }
+      }
+    }
+
+    function formatAgoSec(sec) {
+      const s = parseInt(sec, 10) || 0;
+      if (s < 5) return 'ką tik';
+      if (s < 60) return `prieš ${s} s`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `prieš ${m} min.`;
+      const h = Math.floor(m / 60);
+      return `prieš ${h} val.`;
+    }
+
+    function renderNearbyRepeaters(data) {
+      const list = document.getElementById('repeatersList');
+      const countEl = document.getElementById('heardRCount');
+      const alertBox = document.getElementById('repeatersAlert');
+      if (!list) return;
+
+      const items = Array.isArray(data.repeaters) ? data.repeaters : [];
+      if (countEl) countEl.innerText = items.length;
+
+      if (!data.success && data.error) {
+        if (alertBox) {
+          alertBox.className = 'alert error';
+          alertBox.innerText = `❌ ${data.error}`;
+        }
+      } else if (data.scanned) {
+        if (alertBox) {
+          alertBox.className = items.length > 0 ? 'alert success' : 'alert info';
+          alertBox.innerText = items.length > 0
+            ? `✅ Skenavimas baigtas! Tiesiogiai į paiešką atsakė: ${data.discover_replies || 0} R | Iš viso sąraše: ${items.length} R.`
+            : `ℹ️ Skenavimas baigtas: šiuo metu aplinkui jokių R neaptikta (patikrinkite anteną arba TX galią).`;
+        }
+      } else if (alertBox) {
+        alertBox.className = 'alert info';
+        alertBox.innerText = items.length > 0
+          ? `📋 Rodoma ${items.length} aplinkinių kartotuvų (R), matytų nuo boto paleidimo.`
+          : `ℹ️ Kol kas nuo paleidimo negauta jokių kartotuvų (R) paketų. Paspauskite „🔍 Skenuoti aplinkinius R“.`;
+      }
+
+      list.style.display = 'flex';
+      if (items.length === 0) {
+        list.innerHTML = `<div style="padding:14px; text-align:center; color:var(--text-muted); background:var(--card-inner); border:1px solid var(--card-border); border-radius:10px;">Aplinkinių kartotuvų (R) dar nerasta.</div>`;
+        return;
+      }
+
+      list.innerHTML = items.map(r => {
+        const rssi = parseInt(r.rssi, 10);
+        const snr = Number(r.snr || 0).toFixed(1);
+        let sigClass = 's1';
+        let sigLabel = 'Silpnas';
+        if (rssi >= -85) { sigClass = 's4'; sigLabel = 'Puikus'; }
+        else if (rssi >= -100) { sigClass = 's3'; sigLabel = 'Geras'; }
+        else if (rssi >= -112) { sigClass = 's2'; sigLabel = 'Vidutinis'; }
+
+        const hopBadge = r.direct
+          ? `<span class="rep-badge green">⚡ Tiesioginis (0 hop)</span>`
+          : `<span class="rep-badge amber">🌐 ${r.hops} šuol.</span>`;
+        const discBadge = r.discovered
+          ? `<span class="rep-badge cyan" title="Atsakė į Zero-Hop Node Discovery">🔍 Discover</span>`
+          : '';
+        const remSnrHtml = r.has_remote_snr
+          ? `<div style="font-size:0.72rem; color:var(--cyan);">Kartotuvo SNR: <b>${Number(r.remote_snr) > 0 ? '+' : ''}${Number(r.remote_snr).toFixed(1)} dB</b></div>`
+          : '';
+
+        return `
+          <div class="rep-item ${r.direct ? 'direct' : ''}">
+            <div style="min-width:190px; flex:1;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-weight:700; color:#fff; font-size:0.92rem;">${escapeHtml(r.name)}</span>
+                ${hopBadge}
+                ${discBadge}
+              </div>
+              <div style="font-size:0.74rem; color:var(--text-dim); margin-top:3px; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;" title="Public Key: ${escapeHtml(r.public_key || '')}">
+                ID: ${escapeHtml(r.id || '')} • Matytas: ${formatAgoSec(r.ago_sec)} (${r.seen_count || 1}x)
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:12px;">
+              <div class="signal-bars ${sigClass}">
+                <div class="bar b1"></div>
+                <div class="bar b2"></div>
+                <div class="bar b3"></div>
+                <div class="bar b4"></div>
+              </div>
+              <div style="text-align:right; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
+                <div style="font-size:0.9rem; font-weight:700; color:#fff;">${rssi} dBm <span style="font-size:0.74rem; color:var(--text-muted); font-weight:500;">(${sigLabel})</span></div>
+                <div style="font-size:0.74rem; color:var(--text-muted);">SNR: ${Number(r.snr) > 0 ? '+' : ''}${snr} dB</div>
+                ${remSnrHtml}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function loadHeardR() {
+      const btn = document.getElementById('btnLoadRepeaters');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner"></span> <span>Kraunama...</span>';
+      }
+      try {
+        const res = await fetch('/api/repeaters');
+        const data = await res.json();
+        renderNearbyRepeaters(data);
+      } catch (err) {
+        showToast('Klaida gaunant kartotuvų sąrašą: ' + err.message, 'error');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<span>📋 Rodyti matytus R</span>';
+        }
+      }
+    }
+
+    async function scanNearbyR() {
+      const btnScan = document.getElementById('btnScanRepeaters');
+      const btnLoad = document.getElementById('btnLoadRepeaters');
+      const alertBox = document.getElementById('repeatersAlert');
+
+      if (btnScan) {
+        btnScan.disabled = true;
+        btnScan.innerHTML = '<span class="spinner"></span> <span>Skenuojama (~4.5 s)...</span>';
+      }
+      if (btnLoad) btnLoad.disabled = true;
+      if (alertBox) {
+        alertBox.className = 'alert info';
+        alertBox.innerText = '📡 Siunčiama Zero-Hop kartotuvų paieška ir klausomasi atsakymų (4.5 s)...';
+      }
+
+      try {
+        const res = await fetch('/api/scan_repeaters', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({})
+        });
+        const data = await res.json();
+        renderNearbyRepeaters(data);
+        if (data.success) {
+          showToast(`Skenavimas baigtas: rasta ${data.count || 0} R`, 'success');
+        } else {
+          showToast(data.error || 'Skenavimo klaida', 'error');
+        }
+      } catch (err) {
+        if (alertBox) {
+          alertBox.className = 'alert error';
+          alertBox.innerText = `❌ Klaida skenuojant: ${err.message}`;
+        }
+        showToast('Klaida: ' + err.message, 'error');
+      } finally {
+        if (btnScan) {
+          btnScan.disabled = false;
+          btnScan.innerHTML = '<span>🔍 Skenuoti aplinkinius R (4.5 s)</span>';
+        }
+        if (btnLoad) btnLoad.disabled = false;
+      }
+    }
+
+    async function sendAdvert(mode) {
+      const isFlood = (mode === 'flood');
+      const btnDirect = document.getElementById('btnSendDirectAdvert');
+      const btnFlood = document.getElementById('btnSendFloodAdvert');
+      const activeBtn = isFlood ? btnFlood : btnDirect;
+      const alertBox = document.getElementById('advertAlert');
+
+      if (btnDirect) btnDirect.disabled = true;
+      if (btnFlood) btnFlood.disabled = true;
+      if (activeBtn) {
+        activeBtn.innerHTML = `<span class="spinner"></span> <span>Siunčiama...</span>`;
+      }
+      if (alertBox) {
+        alertBox.className = 'alert info';
+        alertBox.innerText = isFlood ? 'Siunčiamas Flood Advert į LoRa eterį...' : 'Siunčiamas Paprastas (Zero-Hop) Advert į LoRa eterį...';
+      }
+
+      try {
+        const res = await fetch('/api/advert', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ mode: isFlood ? 'flood' : 'direct' })
+        });
+        const data = await res.json();
+        if (data.success) {
+          const msg = `✅ ${data.message} | Vardas: "${data.name}" | ${data.length} B | Header: ${data.header}`;
+          if (alertBox) {
+            alertBox.className = 'alert success';
+            alertBox.innerText = msg;
+          }
+          showToast(data.message || 'Advert išsiųstas!', 'success');
+        } else {
+          const errMsg = data.error || 'Nepavyko išsiųsti Advert paketo.';
+          if (alertBox) {
+            alertBox.className = 'alert error';
+            alertBox.innerText = `❌ ${errMsg}`;
+          }
+          showToast(errMsg, 'error');
+        }
+      } catch (err) {
+        if (alertBox) {
+          alertBox.className = 'alert error';
+          alertBox.innerText = `❌ Tinklo klaida: ${err.message}`;
+        }
+        showToast('Klaida: ' + err.message, 'error');
+      } finally {
+        if (btnDirect) {
+          btnDirect.disabled = false;
+          btnDirect.innerHTML = '<span>📡 Siųsti Paprastą Advert (Zero-Hop)</span>';
+        }
+        if (btnFlood) {
+          btnFlood.disabled = false;
+          btnFlood.innerHTML = '<span>🌊 Siųsti Flood Advert</span>';
+        }
+      }
+    }
+
     async function fetchStatus() {
       try {
         const res = await fetch('/api/status');
@@ -852,9 +1315,28 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
         const chipTxt = document.getElementById('chipWifiText');
         const staIp = document.getElementById('chipStaIp');
         const apIp = document.getElementById('chipApIp');
+        const chipLora = document.getElementById('chipLora');
+        const chipLoraTxt = document.getElementById('chipLoraText');
 
         apIp.innerText = data.ap_ip || '192.168.4.1';
         staIp.innerText = isConn ? data.wifi_ip : '—';
+        if (data.bot_id !== undefined) {
+          updateAdvertNamePreview(data.bot_id);
+        }
+        if (data.heard_repeaters_count !== undefined) {
+          const hrEl = document.getElementById('heardRCount');
+          if (hrEl) hrEl.innerText = data.heard_repeaters_count;
+        }
+        if (chipLora && chipLoraTxt) {
+          if (data.lora_ready) {
+            chipLora.className = 'chip online';
+            const pwrStr = (data.tx_power !== undefined) ? ` (${data.tx_power} dBm)` : '';
+            chipLoraTxt.innerText = `LoRa: Paruošta${pwrStr}`;
+          } else {
+            chipLora.className = 'chip offline';
+            chipLoraTxt.innerText = 'LoRa: Laukiama...';
+          }
+        }
 
         if (isConn) {
           chip.className = 'chip online';
@@ -1010,6 +1492,7 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
         document.getElementById('WIFI_SSID').value = data.WIFI_SSID || '';
         document.getElementById('WIFI_PASSWORD').value = data.WIFI_PASSWORD || '';
         document.getElementById('BOT_ID').value = data.BOT_ID || 'KLP';
+        updateAdvertNamePreview(data.BOT_ID || 'KLP');
         document.getElementById('TELEMETRY_REQUEST_INTERVAL_MS').value = data.TELEMETRY_REQUEST_INTERVAL_MS || 60000;
         document.getElementById('REPEATER_REPLY_TIMEOUT_MS').value = data.REPEATER_REPLY_TIMEOUT_MS || 12000;
         document.getElementById('REPEATER_REMOTE_REPLY_TIMEOUT_MS').value = data.REPEATER_REMOTE_REPLY_TIMEOUT_MS || 30000;
@@ -1021,6 +1504,12 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
         document.getElementById('PATH_HASH_BITS').value = data.PATH_HASH_BITS || 16;
         document.getElementById('ENABLE_SCOPE').checked = !!data.ENABLE_SCOPE;
         document.getElementById('SCOPE_NAME').value = data.SCOPE_NAME || 'lt';
+        const txPwr = (data.LORA_TX_POWER_DBM !== undefined) ? parseInt(data.LORA_TX_POWER_DBM, 10) : 22;
+        const txSlider = document.getElementById('LORA_TX_POWER_DBM');
+        if (txSlider) {
+          txSlider.value = isNaN(txPwr) ? 22 : Math.max(0, Math.min(22, txPwr));
+          onTxPowerInput(txSlider.value);
+        }
       } catch (err) {
         console.error('Klaida kraunant nustatymus:', err);
       }
@@ -1041,7 +1530,8 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
         MY_PRVKEY_HEX: document.getElementById('MY_PRVKEY_HEX').value.trim(),
         PATH_HASH_BITS: parseInt(document.getElementById('PATH_HASH_BITS').value, 10),
         ENABLE_SCOPE: document.getElementById('ENABLE_SCOPE').checked,
-        SCOPE_NAME: document.getElementById('SCOPE_NAME').value.trim()
+        SCOPE_NAME: document.getElementById('SCOPE_NAME').value.trim(),
+        LORA_TX_POWER_DBM: parseInt(document.getElementById('LORA_TX_POWER_DBM')?.value ?? '22', 10)
       };
 
       try {
@@ -1153,11 +1643,135 @@ inline void handleApiStatus() {
   doc["ap_ip"] = apActive ? WiFi.softAPIP().toString() : "0.0.0.0";
   doc["ap_clients"] = apActive ? WiFi.softAPgetStationNum() : 0;
   doc["bot_id"] = BOT_ID;
+  doc["lora_ready"] = loraInitialized;
+  doc["tx_power"] = LORA_TX_POWER_DBM;
+  doc["heard_repeaters_count"] = getHeardRepeatersCount();
   doc["uptime_sec"] = millis() / 1000;
   doc["free_heap"] = ESP.getFreeHeap();
 
   String out;
   serializeJson(doc, out);
+  webServer.send(200, "application/json", out);
+}
+
+inline void handleApiSetTxPower() {
+  lastApActivityTime = millis();
+  if (!webServer.hasArg("plain")) {
+    webServer.send(400, "application/json", "{\"success\":false,\"error\":\"Tuščia užklausa\"}");
+    return;
+  }
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument inDoc;
+#else
+  DynamicJsonDocument inDoc(256);
+#endif
+  if (deserializeJson(inDoc, webServer.arg("plain"))) {
+    webServer.send(400, "application/json", "{\"success\":false,\"error\":\"Neteisingas JSON formatas\"}");
+    return;
+  }
+
+  int rawPwr = inDoc.containsKey("tx_power") ? inDoc["tx_power"].as<int>() : (int)LORA_TX_POWER_DBM;
+  if (rawPwr < MIN_LORA_TX_POWER) rawPwr = MIN_LORA_TX_POWER;
+  if (rawPwr > MAX_LORA_TX_POWER) rawPwr = MAX_LORA_TX_POWER;
+
+  bool applied = applyLoRaTxPower((int8_t)rawPwr);
+  bool saved = saveConfigToNVS();
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument outDoc;
+#else
+  DynamicJsonDocument outDoc(384);
+#endif
+  outDoc["success"] = (applied && saved);
+  outDoc["tx_power"] = LORA_TX_POWER_DBM;
+  outDoc["applied"] = applied;
+  outDoc["saved"] = saved;
+  if (applied && saved) {
+    outDoc["message"] = String("LoRa TX galia nustatyta į ") + String((int)LORA_TX_POWER_DBM) + " dBm ir išsaugota ESP32 NVS atmintyje!";
+  } else if (!saved) {
+    outDoc["error"] = "Nepavyko įrašyti TX galios į ESP32 NVS atmintį!";
+  } else {
+    outDoc["error"] = "Galia išsaugota NVS, bet nepavyko jos iškart pritaikyti SX1262 moduliui.";
+  }
+
+  String out;
+  serializeJson(outDoc, out);
+  webServer.send(200, "application/json", out);
+}
+
+inline void handleApiGetRepeaters() {
+  lastApActivityTime = millis();
+  String out;
+  serializeHeardRepeatersJson(out, false, 0, nullptr);
+  webServer.send(200, "application/json", out);
+}
+
+inline void handleApiScanRepeaters() {
+  lastApActivityTime = millis();
+  uint32_t replies = 0;
+  String errMsg = "";
+  bool ok = scanNearbyRepeaters(4500, replies, errMsg);
+  String out;
+  serializeHeardRepeatersJson(out, true, replies, ok ? nullptr : errMsg.c_str());
+  webServer.send(200, "application/json", out);
+}
+
+inline void handleApiSendAdvert() {
+  lastApActivityTime = millis();
+  bool isFlood = false;
+
+  if (webServer.hasArg("mode")) {
+    String m = webServer.arg("mode");
+    m.toLowerCase();
+    isFlood = (m == "flood" || m == "1" || m == "true");
+  }
+
+  if (webServer.hasArg("plain") && webServer.arg("plain").length() > 0) {
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument inDoc;
+#else
+    DynamicJsonDocument inDoc(256);
+#endif
+    if (!deserializeJson(inDoc, webServer.arg("plain"))) {
+      if (inDoc.containsKey("flood")) {
+        isFlood = inDoc["flood"].as<bool>();
+      } else if (inDoc.containsKey("mode")) {
+        String m = inDoc["mode"].as<String>();
+        m.toLowerCase();
+        isFlood = (m == "flood" || m == "1" || m == "true");
+      }
+    }
+  }
+
+  String advName = "";
+  String errMsg = "";
+  size_t pktLen = 0;
+  uint8_t pktHeader = 0;
+  bool ok = sendMeshCoreAdvert(isFlood, advName, errMsg, pktLen, pktHeader);
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument outDoc;
+#else
+  DynamicJsonDocument outDoc(512);
+#endif
+  outDoc["success"] = ok;
+  outDoc["mode"] = isFlood ? "flood" : "direct";
+  outDoc["name"] = advName;
+  outDoc["length"] = pktLen;
+  char hdrBuf[8];
+  snprintf(hdrBuf, sizeof(hdrBuf), "0x%02X", pktHeader);
+  outDoc["header"] = hdrBuf;
+  if (ok) {
+    outDoc["message"] = isFlood
+      ? "Flood Advert sėkmingai išsiųstas į MeshCore tinklą!"
+      : "Paprastas (Zero-Hop) Advert sėkmingai išsiųstas!";
+  } else {
+    outDoc["error"] = errMsg.length() > 0 ? errMsg : "Nepavyko išsiųsti Advert paketo.";
+  }
+
+  String out;
+  serializeJson(outDoc, out);
   webServer.send(200, "application/json", out);
 }
 
@@ -1272,6 +1886,7 @@ inline void handleApiConnect() {
 }
 
 inline void handleApiGetSettings() {
+  lastApActivityTime = millis();
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   JsonDocument doc;
 #else
@@ -1291,6 +1906,7 @@ inline void handleApiGetSettings() {
   doc["PATH_HASH_BITS"] = PATH_HASH_BITS;
   doc["ENABLE_SCOPE"] = ENABLE_SCOPE;
   doc["SCOPE_NAME"] = SCOPE_NAME;
+  doc["LORA_TX_POWER_DBM"] = LORA_TX_POWER_DBM;
 
   String out;
   serializeJson(doc, out);
@@ -1298,6 +1914,7 @@ inline void handleApiGetSettings() {
 }
 
 inline void handleApiSaveSettings() {
+  lastApActivityTime = millis();
   if (!webServer.hasArg("plain")) {
     webServer.send(400, "application/json", "{\"success\":false,\"error\":\"Tuščia užklausa\"}");
     return;
@@ -1315,36 +1932,67 @@ inline void handleApiSaveSettings() {
   }
 
   JsonObject obj = doc.as<JsonObject>();
-  if (obj.containsKey("WIFI_SSID")) WIFI_SSID = obj["WIFI_SSID"].as<String>();
-  if (obj.containsKey("WIFI_PASSWORD")) WIFI_PASSWORD = obj["WIFI_PASSWORD"].as<String>();
-  if (obj.containsKey("BOT_ID")) BOT_ID = obj["BOT_ID"].as<String>();
-  if (obj.containsKey("REPEATER_REPLY_TIMEOUT_MS")) REPEATER_REPLY_TIMEOUT_MS = obj["REPEATER_REPLY_TIMEOUT_MS"].as<unsigned long>();
-  if (obj.containsKey("REPEATER_REMOTE_REPLY_TIMEOUT_MS")) REPEATER_REMOTE_REPLY_TIMEOUT_MS = obj["REPEATER_REMOTE_REPLY_TIMEOUT_MS"].as<unsigned long>();
-  if (obj.containsKey("INTER_REQUEST_DELAY_MS")) INTER_REQUEST_DELAY_MS = obj["INTER_REQUEST_DELAY_MS"].as<unsigned long>();
-  if (obj.containsKey("REPEATER_COOLDOWN_MS")) REPEATER_COOLDOWN_MS = obj["REPEATER_COOLDOWN_MS"].as<unsigned long>();
+  if (obj.containsKey("WIFI_SSID") && !obj["WIFI_SSID"].isNull()) WIFI_SSID = obj["WIFI_SSID"].as<String>();
+  if (obj.containsKey("WIFI_PASSWORD") && !obj["WIFI_PASSWORD"].isNull()) WIFI_PASSWORD = obj["WIFI_PASSWORD"].as<String>();
+  if (obj.containsKey("BOT_ID") && !obj["BOT_ID"].isNull()) {
+    String bid = obj["BOT_ID"].as<String>();
+    bid.trim();
+    if (bid.length() > 0) BOT_ID = bid;
+  }
+  if (obj.containsKey("REPEATER_REPLY_TIMEOUT_MS") && !obj["REPEATER_REPLY_TIMEOUT_MS"].isNull()) {
+    unsigned long v = obj["REPEATER_REPLY_TIMEOUT_MS"].as<unsigned long>();
+    if (v >= 1000UL) REPEATER_REPLY_TIMEOUT_MS = v;
+  }
+  if (obj.containsKey("REPEATER_REMOTE_REPLY_TIMEOUT_MS") && !obj["REPEATER_REMOTE_REPLY_TIMEOUT_MS"].isNull()) {
+    unsigned long v = obj["REPEATER_REMOTE_REPLY_TIMEOUT_MS"].as<unsigned long>();
+    if (v >= 1000UL) REPEATER_REMOTE_REPLY_TIMEOUT_MS = v;
+  }
+  if (obj.containsKey("INTER_REQUEST_DELAY_MS") && !obj["INTER_REQUEST_DELAY_MS"].isNull()) {
+    INTER_REQUEST_DELAY_MS = obj["INTER_REQUEST_DELAY_MS"].as<unsigned long>();
+  }
+  if (obj.containsKey("REPEATER_COOLDOWN_MS") && !obj["REPEATER_COOLDOWN_MS"].isNull()) {
+    REPEATER_COOLDOWN_MS = obj["REPEATER_COOLDOWN_MS"].as<unsigned long>();
+  }
   
   bool seedChanged = false;
-  if (obj.containsKey("MY_SEED_HEX")) {
+  if (obj.containsKey("MY_SEED_HEX") && !obj["MY_SEED_HEX"].isNull()) {
     String newSeed = obj["MY_SEED_HEX"].as<String>();
+    newSeed.trim();
     if (newSeed.length() > 0 && newSeed != MY_SEED_HEX) {
       MY_SEED_HEX = newSeed;
       seedChanged = true;
     }
   }
-  if (obj.containsKey("MY_PUBKEY_HEX")) MY_PUBKEY_HEX = obj["MY_PUBKEY_HEX"].as<String>();
-  if (obj.containsKey("MY_PRVKEY_HEX")) MY_PRVKEY_HEX = obj["MY_PRVKEY_HEX"].as<String>();
-  if (obj.containsKey("TELEMETRY_REQUEST_INTERVAL_MS")) TELEMETRY_REQUEST_INTERVAL_MS = obj["TELEMETRY_REQUEST_INTERVAL_MS"].as<unsigned long>();
-  if (obj.containsKey("PATH_HASH_BITS")) PATH_HASH_BITS = obj["PATH_HASH_BITS"].as<uint8_t>();
-  if (obj.containsKey("ENABLE_SCOPE")) ENABLE_SCOPE = obj["ENABLE_SCOPE"].as<bool>();
-  if (obj.containsKey("SCOPE_NAME")) SCOPE_NAME = obj["SCOPE_NAME"].as<String>();
+  if (obj.containsKey("MY_PUBKEY_HEX") && !obj["MY_PUBKEY_HEX"].isNull()) MY_PUBKEY_HEX = obj["MY_PUBKEY_HEX"].as<String>();
+  if (obj.containsKey("MY_PRVKEY_HEX") && !obj["MY_PRVKEY_HEX"].isNull()) MY_PRVKEY_HEX = obj["MY_PRVKEY_HEX"].as<String>();
+  if (obj.containsKey("TELEMETRY_REQUEST_INTERVAL_MS") && !obj["TELEMETRY_REQUEST_INTERVAL_MS"].isNull()) {
+    unsigned long v = obj["TELEMETRY_REQUEST_INTERVAL_MS"].as<unsigned long>();
+    if (v >= 5000UL) TELEMETRY_REQUEST_INTERVAL_MS = v;
+  }
+  if (obj.containsKey("PATH_HASH_BITS") && !obj["PATH_HASH_BITS"].isNull()) {
+    uint8_t bits = obj["PATH_HASH_BITS"].as<uint8_t>();
+    if (bits == 8 || bits == 16 || bits == 24) PATH_HASH_BITS = bits;
+  }
+  if (obj.containsKey("ENABLE_SCOPE") && !obj["ENABLE_SCOPE"].isNull()) ENABLE_SCOPE = obj["ENABLE_SCOPE"].as<bool>();
+  if (obj.containsKey("SCOPE_NAME") && !obj["SCOPE_NAME"].isNull()) SCOPE_NAME = obj["SCOPE_NAME"].as<String>();
+
+  if (obj.containsKey("LORA_TX_POWER_DBM") && !obj["LORA_TX_POWER_DBM"].isNull()) {
+    int pwr = obj["LORA_TX_POWER_DBM"].as<int>();
+    if (pwr < MIN_LORA_TX_POWER) pwr = MIN_LORA_TX_POWER;
+    if (pwr > MAX_LORA_TX_POWER) pwr = MAX_LORA_TX_POWER;
+    applyLoRaTxPower((int8_t)pwr);
+  }
 
   // Jei seed pasikeitė, perskaičiuojame Ed25519 raktus
   if (seedChanged) {
     generateSelfIdentity();
   }
 
-  saveConfigToNVS();
-  webServer.send(200, "application/json", "{\"success\":true,\"message\":\"Nustatymai sėkmingai išsaugoti į vidinę atmintį!\"}");
+  if (!saveConfigToNVS()) {
+    webServer.send(500, "application/json", "{\"success\":false,\"error\":\"Nepavyko įrašyti nustatymų į ESP32 NVS atmintį!\"}");
+    return;
+  }
+  webServer.send(200, "application/json", "{\"success\":true,\"message\":\"Visi nustatymai sėkmingai išsaugoti į ESP32 NVS atmintį!\"}");
 }
 
 inline void handleApiResetSettings() {
@@ -1462,6 +2110,10 @@ inline void initWebConfigPortal() {
   webServer.on("/api/reset", HTTP_POST, handleApiResetSettings);
   webServer.on("/api/restart", HTTP_POST, handleApiRestart);
   webServer.on("/api/generate_keys", HTTP_POST, handleApiGenerateKeys);
+  webServer.on("/api/advert", HTTP_POST, handleApiSendAdvert);
+  webServer.on("/api/tx_power", HTTP_POST, handleApiSetTxPower);
+  webServer.on("/api/repeaters", HTTP_GET, handleApiGetRepeaters);
+  webServer.on("/api/scan_repeaters", HTTP_POST, handleApiScanRepeaters);
 
   // Captive Portal automatinis atidarymas (iOS, Android, Windows)
   webServer.on("/hotspot-detect.html", HTTP_GET, handleRoot);
